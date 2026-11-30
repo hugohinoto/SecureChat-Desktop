@@ -38,18 +38,23 @@ test("desktop sidebar groups admin console and bug reports in workspace navigati
 });
 
 
-test("workspace navigation exposes the same destinations from service pages", () => {
+test("workspace navigation exposes a shared left sidebar on service pages", () => {
   const source = join(__dirname, "../src/renderer/web-client");
   const secureDrop = readFileSync(join(source, "secure-drop.html"), "utf8");
   const admin = readFileSync(join(source, "admin.html"), "utf8");
   const bugReport = readFileSync(join(source, "bug-report.html"), "utf8");
+  const sidebarScript = readFileSync(join(source, "workspace-sidebar.js"), "utf8");
+  const sidebarStyles = readFileSync(join(source, "workspace-sidebar.css"), "utf8");
 
-  for (const destination of ['href="/"', 'href="/secure-drop.html"', 'href="/admin"', 'href="/bug-report"']) {
-    assert.ok(secureDrop.includes(destination), `SecureDrop navigation includes ${destination}`);
-    assert.ok(admin.includes(destination), `Admin navigation includes ${destination}`);
-    assert.ok(bugReport.includes(destination), `Bug report navigation includes ${destination}`);
+  assert.match(secureDrop, /service-workspace-nav[\s\S]*管理者コンソール[\s\S]*バグ報告・不具合連絡/);
+  for (const page of [admin, bugReport]) {
+    assert.match(page, /href="workspace-sidebar\.css"/);
+    assert.match(page, /src="workspace-sidebar\.js"/);
+    assert.doesNotMatch(page, /workspace-global-links/);
   }
-  assert.match(secureDrop, /service-workspace-nav[\\s\\S]*管理者コンソール[\\s\\S]*バグ報告・不具合連絡/);
-  assert.match(admin, /workspace-global-links[\\s\\S]*管理者コンソール[\\s\\S]*バグ報告・不具合連絡/);
-  assert.match(bugReport, /aria-label="ワークスペース"[\\s\\S]*チャット[\\s\\S]*SecureDrop[\\s\\S]*管理者コンソール[\\s\\S]*バグ報告/);
+  assert.match(sidebarScript, /workspace-sidebar-nav/);
+  assert.match(sidebarScript, /チャット[\s\S]*SecureDrop[\s\S]*管理者コンソール[\s\S]*バグ報告・不具合連絡/);
+  assert.match(sidebarScript, /localFile[\s\S]*index\.html/);
+  assert.match(sidebarStyles, /\.workspace-sidebar-layout/);
+  assert.match(sidebarStyles, /\.workspace-sidebar-link\[aria-current=page\]/);
 });
