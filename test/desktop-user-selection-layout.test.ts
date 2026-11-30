@@ -58,3 +58,20 @@ test("workspace navigation exposes a shared left sidebar on service pages", () =
   assert.match(sidebarStyles, /\.workspace-sidebar-layout/);
   assert.match(sidebarStyles, /\.workspace-sidebar-link\[aria-current=page\]/);
 });
+
+
+test("chat profile opens account settings and the workspace sidebar can collapse", () => {
+  const source = join(__dirname, "../src/renderer/web-client");
+  const html = readFileSync(join(source, "index.html"), "utf8");
+  const controls = readFileSync(join(source, "chat-sidebar-controls.js"), "utf8");
+  const styles = readFileSync(join(source, "chat-sidebar-controls.css"), "utf8");
+
+  assert.match(html, /href="\\/settings\\.html"/);
+  assert.match(html, /id="sidebar-collapse-toggle"/);
+  assert.match(html, /href="\\/chat-sidebar-controls\\.css"/);
+  assert.match(html, /src="\\/chat-sidebar-controls\\.js"/);
+  assert.match(controls, /securechat\\.chatSidebarCollapsed/);
+  assert.match(controls, /aria-expanded/);
+  assert.match(styles, /chat-sidebar-collapsed/);
+  assert.match(styles, /profile-settings-link/);
+});
