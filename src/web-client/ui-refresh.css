@@ -1107,3 +1107,11 @@ button:disabled { cursor: not-allowed !important; }
   background: rgba(69,151,177,.15);
   font-weight: 800;
 }
+
+
+/* Keep administration and support destinations in the primary sidebar navigation. */
+.sidebar-support-label { margin-top: 20px; }
+.workspace-support-navigation { margin-top: 4px; }
+.workspace-support-navigation .workspace-nav-link { min-height: 40px; }
+.workspace-support-navigation .workspace-nav-link[hidden] { display: none !important; }
+.workspace-support-navigation .workspace-nav-link > span:last-child { min-width: 0; }
