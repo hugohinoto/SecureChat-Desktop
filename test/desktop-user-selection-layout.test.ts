@@ -20,3 +20,19 @@ test("desktop renderer separates user selection from workspace navigation", () =
   assert.match(styles, /grid-template-columns:[^;]*minmax\(0, 1fr\)/);
   assert.doesNotMatch(offlineHtml, /desktop-user-selection\.css/);
 });
+
+test("desktop sidebar groups admin console and bug reports in workspace navigation", () => {
+  const html = readFileSync(join(webClient, "index.html"), "utf8");
+  const sidebarStart = html.indexOf('<aside class="sidebar');
+  const sidebarEnd = html.indexOf("</aside>", sidebarStart);
+  const sidebar = html.slice(sidebarStart, sidebarEnd);
+  const supportStart = sidebar.indexOf('aria-label="管理・サポート"');
+  const supportNavStart = sidebar.lastIndexOf("<nav", supportStart);
+  const supportNavEnd = sidebar.indexOf("</nav>", supportStart);
+  const supportNav = sidebar.slice(supportNavStart, supportNavEnd);
+
+  assert.ok(supportStart >= 0, "support navigation is inside the workspace sidebar");
+  assert.match(supportNav, /id="admin-link"[^>]*href="\/admin"[^>]*hidden/);
+  assert.match(supportNav, /id="bug-report-link"[^>]*href="\/bug-report"/);
+  assert.doesNotMatch(sidebar.slice(supportNavEnd + 6), /id="(?:admin-link|bug-report-link)"/);
+});
