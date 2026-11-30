@@ -140,3 +140,12 @@ body:not(.admin-app) #my-reports{min-height:0;overflow:auto;overscroll-behavior:
 body:not(.admin-app) #report-panel{flex:1 1 auto}
 body:not(.admin-app) #my-reports-panel{flex:1 1 auto}
 @media(max-width:650px){.report-view-tabs button{min-height:32px}}
+
+
+/* Keep the global workspace destinations available from every service workspace. */
+.workspace-global-heading{margin-top:4px;border-top:1px solid #263448}
+.workspace-global-links .tree-item[aria-current="page"]{background:#20364c;color:#e8f5ff}
+@media(max-width:720px){.workspace-global-links .tree-item{font-size:9px}}
+body:not(.admin-app)>.topbar .workspace-global-links{display:flex;align-items:center;gap:clamp(7px,1.8vw,20px);margin-left:auto}
+body:not(.admin-app)>.topbar .workspace-global-links a{white-space:nowrap;font-size:10px}
+@media(max-width:650px){body:not(.admin-app)>.topbar .workspace-global-links{gap:8px}body:not(.admin-app)>.topbar .workspace-global-links a{font-size:8px}}
