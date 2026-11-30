@@ -7,8 +7,8 @@
   <meta name="description" content="SecureChat — 招待制のプライベートメッセージング">
   <title>SecureChat — プライベートチャットのための実験室</title>
   <link rel="stylesheet" href="/styles.css">
-  <link rel="stylesheet" href="/ui-refresh.css">
-  <script type="module" src="/app.js"></script>
+  <link rel="stylesheet" href="/ui-refresh.css">\n  <link rel="stylesheet" href="/chat-sidebar-controls.css">
+  <script type="module" src="/app.js"></script>\n  <script src="/chat-sidebar-controls.js" defer></script>
 </head>
 <body>
   <div class="ambient ambient-one" aria-hidden="true"></div>
@@ -27,6 +27,7 @@
           <div class="brand-name">SecureChat</div>
           <div class="brand-caption">PRIVATE MESSAGING · v0.5.0</div>
         </div>
+        <button class="sidebar-collapse-toggle" id="sidebar-collapse-toggle" type="button" aria-expanded="true" aria-label="サイドバーを折りたたむ" title="サイドバーを折りたたむ">«</button>
       </div>
 
       <div class="sidebar-section-label">WORKSPACE</div>
@@ -82,11 +83,13 @@
       <div class="sidebar-spacer"></div>
 
       <div class="profile-card">
-        <div class="profile-avatar" id="profile-avatar" aria-hidden="true">U</div>
-        <div class="profile-copy">
-          <strong id="profile-name">未ログイン</strong>
-          <span>ログイン中のユーザー</span>
-        </div>
+        <a class="profile-settings-link" href="/settings.html" aria-label="ユーザー設定を開く">
+          <div class="profile-avatar" id="profile-avatar" aria-hidden="true">U</div>
+          <div class="profile-copy">
+            <strong id="profile-name">未ログイン</strong>
+            <span>ユーザー設定</span>
+          </div>
+        </a>
         <button class="icon-button profile-edit" id="logout-button" type="button" aria-label="ログアウト" title="ログアウト">
           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
             <path d="M10 5H5.8A1.8 1.8 0 0 0 4 6.8v10.4A1.8 1.8 0 0 0 5.8 19H10M14 8l4 4-4 4M8 12h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
