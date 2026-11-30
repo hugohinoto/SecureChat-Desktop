@@ -1,0 +1,28 @@
+/* Shared workspace navigation for service pages. */
+.workspace-sidebar-layout{display:flex;min-height:100vh;width:100%;background:#0b111b}
+.workspace-sidebar{position:sticky;top:0;display:flex;flex:0 0 224px;flex-direction:column;gap:18px;width:224px;height:100vh;padding:20px 13px;border-right:1px solid #263448;background:#0d1725;color:#dce6f4}
+.workspace-sidebar-brand{display:flex;align-items:center;gap:10px;padding:3px 7px;color:#eef6ff;text-decoration:none}
+.workspace-sidebar-mark{display:grid;place-items:center;width:34px;height:34px;border:1px solid #3c6d87;border-radius:10px;color:#c7f1ff;background:#173247;font-weight:850}
+.workspace-sidebar-brand strong,.workspace-sidebar-brand small{display:block}
+.workspace-sidebar-brand strong{font-size:14px;letter-spacing:.2px}
+.workspace-sidebar-brand small{margin-top:3px;color:#7f93ac;font-size:8px;letter-spacing:1.3px}
+.workspace-sidebar-label{padding:0 8px;color:#71859f;font-size:9px;font-weight:800;letter-spacing:1.4px}
+.workspace-sidebar-nav{display:grid;gap:5px}
+.workspace-sidebar-link{display:flex;align-items:center;gap:11px;min-height:42px;padding:0 11px;border:1px solid transparent;border-radius:8px;color:#aebed2;text-decoration:none;font-size:12px;font-weight:650;transition:background .15s,border-color .15s,color .15s}
+.workspace-sidebar-link:hover{border-color:#2a435b;background:#14263a;color:#eef8ff}
+.workspace-sidebar-link[aria-current=page]{border-color:#31566d;background:#173247;color:#e6f8ff;box-shadow:inset 2px 0 #68c6df}
+.workspace-sidebar-icon{display:grid;place-items:center;width:20px;color:#8eb9d3;font-size:15px}
+.workspace-sidebar-footer{margin-top:auto;padding:12px 8px;border-top:1px solid #263448;color:#71859f;font-size:9px;line-height:1.6}
+.workspace-sidebar-content{min-width:0;flex:1 1 auto}
+.workspace-sidebar-content>.topbar{margin-top:0}
+@media(max-width:760px){
+ .workspace-sidebar-layout{display:flex;flex-direction:column}
+ .workspace-sidebar{position:relative;top:auto;flex:0 0 auto;width:100%;height:auto;gap:10px;padding:10px 12px;border-right:0;border-bottom:1px solid #263448}
+ .workspace-sidebar-brand{padding:0 4px}
+ .workspace-sidebar-mark{width:29px;height:29px}
+ .workspace-sidebar-label{display:none}
+ .workspace-sidebar-nav{display:flex;gap:5px;overflow-x:auto;padding-bottom:2px}
+ .workspace-sidebar-link{flex:0 0 auto;min-height:36px;padding:0 9px;font-size:10px;white-space:nowrap}
+ .workspace-sidebar-icon{width:auto}
+ .workspace-sidebar-footer{display:none}
+}
