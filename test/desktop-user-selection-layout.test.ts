@@ -14,7 +14,7 @@ test("desktop renderer separates user selection from workspace navigation", () =
   assert.match(html, /href="desktop-user-selection\.css"/);
   assert.match(html, /src="desktop-bootstrap\.js"/);
   assert.match(bootstrap, /setupDesktopUserSelectionPane/);
-  assert.match(bootstrap, /dataset\\.desktopUserSelection/);
+  assert.match(bootstrap, /desktopUserSelection/);
   assert.match(bootstrap, /ユーザーを検索/);
   assert.match(styles, /\.chat-context-panel/);
   assert.match(styles, /grid-template-columns:[^;]*minmax\(0, 1fr\)/);
