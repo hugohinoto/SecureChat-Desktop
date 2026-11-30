@@ -46,15 +46,15 @@ test("workspace navigation exposes a shared left sidebar on service pages", () =
   const sidebarScript = readFileSync(join(source, "workspace-sidebar.js"), "utf8");
   const sidebarStyles = readFileSync(join(source, "workspace-sidebar.css"), "utf8");
 
-  assert.match(secureDrop, /service-workspace-nav[\\s\\S]*管理者コンソール[\\s\\S]*バグ報告・不具合連絡/);
+  assert.match(secureDrop, /service-workspace-nav[\s\S]*管理者コンソール[\s\S]*バグ報告・不具合連絡/);
   for (const page of [admin, bugReport]) {
-    assert.match(page, /href="workspace-sidebar\\.css"/);
-    assert.match(page, /src="workspace-sidebar\\.js"/);
+    assert.match(page, /href="workspace-sidebar\.css"/);
+    assert.match(page, /src="workspace-sidebar\.js"/);
     assert.doesNotMatch(page, /workspace-global-links/);
   }
   assert.match(sidebarScript, /workspace-sidebar-nav/);
-  assert.match(sidebarScript, /チャット[\\s\\S]*SecureDrop[\\s\\S]*管理者コンソール[\\s\\S]*バグ報告・不具合連絡/);
-  assert.match(sidebarScript, /localFile[\\s\\S]*index\\.html/);
-  assert.match(sidebarStyles, /\\.workspace-sidebar-layout/);
-  assert.match(sidebarStyles, /\\.workspace-sidebar-link\\[aria-current=page\\]/);
+  assert.match(sidebarScript, /チャット[\s\S]*SecureDrop[\s\S]*管理者コンソール[\s\S]*バグ報告・不具合連絡/);
+  assert.match(sidebarScript, /localFile[\s\S]*index\.html/);
+  assert.match(sidebarStyles, /\.workspace-sidebar-layout/);
+  assert.match(sidebarStyles, /\.workspace-sidebar-link\[aria-current=page\]/);
 });
