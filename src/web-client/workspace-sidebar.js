@@ -19,7 +19,7 @@
 
   const brand = document.createElement("a");
   brand.className = "workspace-sidebar-brand";
-  brand.href = "/";
+  brand.href = route("/", "index.html");
   brand.innerHTML = '<span class="workspace-sidebar-mark" aria-hidden="true">S</span><span><strong>SecureChat</strong><small>PRIVATE WORKSPACE</small></span>';
   sidebar.append(brand);
 
