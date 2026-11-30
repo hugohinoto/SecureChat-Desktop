@@ -23,6 +23,9 @@ for (const name of fs.readdirSync(webTarget).filter(name => name.endsWith(".html
   html = html.replace(/href=""/g, 'href="index.html"');
   html = html.replace(/PRIVATE MESSAGING · v0\.5\.0/g, "PRIVATE MESSAGING · DESKTOP v0.5.0");
   html = html.replace(/<head>/i, '<head>\n<meta http-equiv="Content-Security-Policy" content="' + desktopCsp + '">');
+  if (name === "index.html" && !html.includes("desktop-user-selection.css")) {
+    html = html.replace(/<\\/head>/i, '<link rel="stylesheet" href="desktop-user-selection.css">\\n</head>');
+  }
   if (name !== "offline.html" && !html.includes("desktop-bootstrap.js")) {
     html = html.replace(/<script\b/i, '<script src="desktop-bootstrap.js"></script>\n<script');
   }
