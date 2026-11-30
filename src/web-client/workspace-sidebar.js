@@ -3,14 +3,14 @@
   if (!body || body.dataset.workspaceSidebarReady === "true") return;
   body.dataset.workspaceSidebarReady = "true";
 
-  const currentPath = window.location.pathname.replace(/\/$/, "") || "/";
+  const currentPath = window.location.pathname.replace(/\/$/, "") || "/";\n  const currentFile = currentPath.split("/").pop();
   const localFile = window.location.protocol === "file:";
   const route = (web, local) => localFile ? local : web;
   const links = [
-    { href: route("/", "index.html"), label: "チャット", icon: "▣", paths: ["/", "/index.html"] },
-    { href: route("/secure-drop.html", "secure-drop.html"), label: "SecureDrop", icon: "⇧", paths: ["/secure-drop.html"] },
-    { href: route("/admin", "admin.html"), label: "管理者コンソール", icon: "⚙", paths: ["/admin", "/admin.html"] },
-    { href: route("/bug-report", "bug-report.html"), label: "バグ報告・不具合連絡", icon: "⚑", paths: ["/bug-report", "/bug-report.html"] }
+    { href: route("/", "index.html"), label: "チャット", icon: "▣", paths: ["/", "/index.html"], files: ["index.html"] },
+    { href: route("/secure-drop.html", "secure-drop.html"), label: "SecureDrop", icon: "⇧", paths: ["/secure-drop.html"], files: ["secure-drop.html"] },
+    { href: route("/admin", "admin.html"), label: "管理者コンソール", icon: "⚙", paths: ["/admin", "/admin.html"], files: ["admin.html"] },
+    { href: route("/bug-report", "bug-report.html"), label: "バグ報告・不具合連絡", icon: "⚑", paths: ["/bug-report", "/bug-report.html"], files: ["bug-report.html"] }
   ];
 
   const layout = document.createElement("div");
@@ -37,7 +37,7 @@
     const link = document.createElement("a");
     link.className = "workspace-sidebar-link";
     link.href = item.href;
-    if (item.paths.includes(currentPath)) link.setAttribute("aria-current", "page");
+    if (item.paths.includes(currentPath) || item.files.includes(currentFile)) link.setAttribute("aria-current", "page");
     const icon = document.createElement("span");
     icon.className = "workspace-sidebar-icon";
     icon.setAttribute("aria-hidden", "true");
