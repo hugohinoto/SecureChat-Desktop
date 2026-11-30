@@ -83,7 +83,7 @@
         appShell.querySelector(":scope > .chat-context-panel")) return;
 
     const searchHeading = Array.from(workspaceSidebar.querySelectorAll(":scope > .sidebar-heading"))
-      .find(node => node.textContent?.replace(/\\s+/g, " ").trim() === "ユーザーを検索");
+      .find(node => node.textContent?.replace(/\s+/g, " ").trim() === "ユーザーを検索");
     const sidebarNote = workspaceSidebar.querySelector(":scope > .sidebar-note");
     if (!searchHeading || !sidebarNote) return;
 
