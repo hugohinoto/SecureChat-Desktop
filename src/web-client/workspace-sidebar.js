@@ -1,0 +1,59 @@
+(() => {
+  const body = document.body;
+  if (!body || body.dataset.workspaceSidebarReady === "true") return;
+  body.dataset.workspaceSidebarReady = "true";
+
+  const currentPath = window.location.pathname.replace(/\\/$/, "") || "/";
+  const links = [
+    { href: "/", label: "チャット", icon: "▣", paths: ["/", "/index.html"] },
+    { href: "/secure-drop.html", label: "SecureDrop", icon: "⇧", paths: ["/secure-drop.html"] },
+    { href: "/admin", label: "管理者コンソール", icon: "⚙", paths: ["/admin", "/admin.html"] },
+    { href: "/bug-report", label: "バグ報告・不具合連絡", icon: "⚑", paths: ["/bug-report", "/bug-report.html"] }
+  ];
+
+  const layout = document.createElement("div");
+  layout.className = "workspace-sidebar-layout";
+  const sidebar = document.createElement("aside");
+  sidebar.className = "workspace-sidebar";
+  sidebar.setAttribute("aria-label", "SecureChatワークスペース");
+
+  const brand = document.createElement("a");
+  brand.className = "workspace-sidebar-brand";
+  brand.href = "/";
+  brand.innerHTML = '<span class="workspace-sidebar-mark" aria-hidden="true">S</span><span><strong>SecureChat</strong><small>PRIVATE WORKSPACE</small></span>';
+  sidebar.append(brand);
+
+  const label = document.createElement("div");
+  label.className = "workspace-sidebar-label";
+  label.textContent = "WORKSPACE";
+  sidebar.append(label);
+
+  const nav = document.createElement("nav");
+  nav.className = "workspace-sidebar-nav";
+  nav.setAttribute("aria-label", "ワークスペース");
+  for (const item of links) {
+    const link = document.createElement("a");
+    link.className = "workspace-sidebar-link";
+    link.href = item.href;
+    const active = item.paths.includes(currentPath);
+    if (active) link.setAttribute("aria-current", "page");
+    const icon = document.createElement("span");
+    icon.className = "workspace-sidebar-icon";
+    icon.setAttribute("aria-hidden", "true");
+    icon.textContent = item.icon;
+    link.append(icon, document.createTextNode(item.label));
+    nav.append(link);
+  }
+  sidebar.append(nav);
+
+  const footer = document.createElement("div");
+  footer.className = "workspace-sidebar-footer";
+  footer.textContent = "SECURECHAT LAB · PRIVATE WORKSPACE";
+  sidebar.append(footer);
+
+  const content = document.createElement("div");
+  content.className = "workspace-sidebar-content";
+  while (body.firstChild) content.append(body.firstChild);
+  layout.append(sidebar, content);
+  body.append(layout);
+})();
