@@ -32,7 +32,7 @@ test("desktop sidebar groups admin console and bug reports in workspace navigati
   const supportNav = sidebar.slice(supportNavStart, supportNavEnd);
 
   assert.ok(supportStart >= 0, "support navigation is inside the workspace sidebar");
-  assert.match(supportNav, /id="admin-link"[^>]*href="\/admin"[^>]*hidden/);
-  assert.match(supportNav, /id="bug-report-link"[^>]*href="\/bug-report"/);
+  assert.match(supportNav, /id="admin-link"[^>]*href="admin\.html"[^>]*hidden/);
+  assert.match(supportNav, /id="bug-report-link"[^>]*href="bug-report\.html"/);
   assert.doesNotMatch(sidebar.slice(supportNavEnd + 6), /id="(?:admin-link|bug-report-link)"/);
 });
