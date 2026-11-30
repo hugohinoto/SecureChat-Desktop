@@ -47,6 +47,16 @@
         </a>
       </nav>
 
+      <div class="sidebar-section-label sidebar-support-label">管理・サポート</div>
+      <nav class="workspace-navigation workspace-support-navigation" aria-label="管理・サポート">
+        <a class="workspace-nav-link admin-link" id="admin-link" href="/admin" hidden>
+          <span aria-hidden="true">⚙</span><span>管理者コンソール</span>
+        </a>
+        <a class="workspace-nav-link" id="bug-report-link" href="/bug-report">
+          <span aria-hidden="true">⚑</span><span>バグ報告・不具合連絡</span>
+        </a>
+      </nav>
+
       <div class="sidebar-heading"><span>ユーザーを検索</span></div>
       <div class="user-search">
         <input id="user-search-input" type="text" maxlength="32" placeholder="ユーザーIDを入力" autocomplete="off">
@@ -83,8 +93,6 @@
           </svg>
         </button>
       </div>
-      <a class="admin-link" id="admin-link" href="/admin" hidden>管理者コンソール</a>
-      <a class="admin-link" id="bug-report-link" href="/bug-report">バグ報告・不具合連絡</a>
       <button class="notification-enable-button" id="notification-enable-button" type="button">ブラウザー通知を有効にする</button>
       <button class="delete-account-button" id="delete-account-button" type="button">アカウントを削除</button>
     </aside>
