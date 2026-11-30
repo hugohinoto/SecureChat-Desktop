@@ -74,4 +74,35 @@
     window.secureChatDesktop.getConnectionState().then(state => updateConnection(state, false)).catch(() => updateConnection("offline", false));
     window.secureChatDesktop.onConnectionState(state => updateConnection(state, true));
   }, { once: true });
+
+  function setupDesktopUserSelectionPane() {
+    const appShell = document.querySelector(".app-shell");
+    const workspaceSidebar = appShell?.querySelector(":scope > .sidebar");
+    const chatPanel = appShell?.querySelector(":scope > .chat-panel");
+    if (!appShell || !workspaceSidebar || !chatPanel ||
+        appShell.querySelector(":scope > .chat-context-panel")) return;
+
+    const searchHeading = Array.from(workspaceSidebar.querySelectorAll(":scope > .sidebar-heading"))
+      .find(node => node.textContent?.replace(/\\s+/g, " ").trim() === "ユーザーを検索");
+    const sidebarNote = workspaceSidebar.querySelector(":scope > .sidebar-note");
+    if (!searchHeading || !sidebarNote) return;
+
+    const selectionPane = document.createElement("aside");
+    selectionPane.className = "sidebar chat-context-panel glass-panel";
+    selectionPane.setAttribute("aria-label", "ユーザー選択と会話一覧");
+    selectionPane.dataset.desktopUserSelection = "true";
+    appShell.insertBefore(selectionPane, chatPanel);
+
+    let current = searchHeading;
+    while (current) {
+      const next = current.nextSibling;
+      selectionPane.append(current);
+      if (current === sidebarNote) break;
+      current = next;
+    }
+
+    document.body.classList.add("desktop-user-selection-layout");
+  }
+
+  document.addEventListener("DOMContentLoaded", setupDesktopUserSelectionPane, { once: true });
 })();
