@@ -43,6 +43,18 @@ test("workspace navigation exposes the same destinations from service pages", ()
   const secureDrop = readFileSync(join(source, "secure-drop.html"), "utf8");
   const admin = readFileSync(join(source, "admin.html"), "utf8");
   const bugReport = readFileSync(join(source, "bug-report.html"), "utf8");
+  const sidebarScript = readFileSync(join(source, "workspace-sidebar.js"), "utf8");
+  const sidebarStyles = readFileSync(join(source, "workspace-sidebar.css"), "utf8");
+
+  for (const page of [admin, bugReport]) {
+    assert.match(page, /href="workspace-sidebar\.css"/, "service page loads shared sidebar styles");
+    assert.match(page, /src="workspace-sidebar\.js"/, "service page loads shared sidebar behavior");
+  }
+  assert.match(sidebarScript, /workspace-sidebar-nav/);
+  assert.match(sidebarScript, /管理者コンソール[\s\S]*バグ報告・不具合連絡/);
+  assert.match(sidebarScript, /localFile[\s\S]*index\.html/);
+  assert.match(sidebarStyles, /\.workspace-sidebar-layout/);
+  assert.match(sidebarStyles, /\.workspace-sidebar-link\[aria-current=page\]/);
 
   for (const destination of ['href="/"', 'href="/secure-drop.html"', 'href="/admin"', 'href="/bug-report"']) {
     assert.ok(secureDrop.includes(destination), `SecureDrop navigation includes ${destination}`);
