@@ -3,7 +3,8 @@
   if (!body || body.dataset.workspaceSidebarReady === "true") return;
   body.dataset.workspaceSidebarReady = "true";
 
-  const currentPath = window.location.pathname.replace(/\/$/, "") || "/";\n  const currentFile = currentPath.split("/").pop();
+  const currentPath = window.location.pathname.replace(/\/$/, "") || "/";
+  const currentFile = currentPath.split("/").pop();
   const localFile = window.location.protocol === "file:";
   const route = (web, local) => localFile ? local : web;
   const links = [
