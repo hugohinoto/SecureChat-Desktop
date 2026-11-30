@@ -36,3 +36,20 @@ test("desktop sidebar groups admin console and bug reports in workspace navigati
   assert.match(supportNav, /id="bug-report-link"[^>]*href="bug-report\.html"/);
   assert.doesNotMatch(sidebar.slice(supportNavEnd + 6), /id="(?:admin-link|bug-report-link)"/);
 });
+
+
+test("workspace navigation exposes the same destinations from service pages", () => {
+  const source = join(__dirname, "../src/web-client");
+  const secureDrop = readFileSync(join(source, "secure-drop.html"), "utf8");
+  const admin = readFileSync(join(source, "admin.html"), "utf8");
+  const bugReport = readFileSync(join(source, "bug-report.html"), "utf8");
+
+  for (const destination of ['href="/"', 'href="/secure-drop.html"', 'href="/admin"', 'href="/bug-report"']) {
+    assert.ok(secureDrop.includes(destination), `SecureDrop navigation includes ${destination}`);
+    assert.ok(admin.includes(destination), `Admin navigation includes ${destination}`);
+    assert.ok(bugReport.includes(destination), `Bug report navigation includes ${destination}`);
+  }
+  assert.match(secureDrop, /service-workspace-nav[\\s\\S]*管理者コンソール[\\s\\S]*バグ報告・不具合連絡/);
+  assert.match(admin, /workspace-global-links[\\s\\S]*管理者コンソール[\\s\\S]*バグ報告・不具合連絡/);
+  assert.match(bugReport, /aria-label="ワークスペース"[\\s\\S]*チャット[\\s\\S]*SecureDrop[\\s\\S]*管理者コンソール[\\s\\S]*バグ報告/);
+});
