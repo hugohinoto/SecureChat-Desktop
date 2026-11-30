@@ -39,7 +39,7 @@ test("desktop sidebar groups admin console and bug reports in workspace navigati
 
 
 test("workspace navigation exposes the same destinations from service pages", () => {
-  const source = join(__dirname, "../src/web-client");
+  const source = join(__dirname, "../src/renderer/web-client");
   const secureDrop = readFileSync(join(source, "secure-drop.html"), "utf8");
   const admin = readFileSync(join(source, "admin.html"), "utf8");
   const bugReport = readFileSync(join(source, "bug-report.html"), "utf8");
