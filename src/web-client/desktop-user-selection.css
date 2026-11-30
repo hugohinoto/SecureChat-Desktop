@@ -1,0 +1,161 @@
+/* Dedicated user-selection workspace for the Electron desktop client.
+   This stylesheet is injected only into the bundled online chat renderer. */
+@media (min-width: 681px) {
+  .desktop-user-selection-layout .app-shell {
+    grid-template-columns: minmax(188px, 225px) minmax(210px, 260px) minmax(0, 1fr) !important;
+    width: calc(100vw - 24px) !important;
+    max-width: 1680px;
+    gap: 10px;
+  }
+
+  .desktop-user-selection-layout .app-shell > .sidebar:first-child {
+    min-height: 0;
+    height: 100%;
+    padding: 18px 13px 13px;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .desktop-user-selection-layout .chat-context-panel {
+    display: flex;
+    min-width: 0;
+    min-height: 0;
+    height: 100%;
+    max-height: 100%;
+    flex-direction: column;
+    padding: 17px 13px 13px;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(160, 184, 220, .25) transparent;
+  }
+
+  .desktop-user-selection-layout .chat-context-panel > .sidebar-heading {
+    margin: 18px 6px 8px !important;
+    color: #b9c8dc;
+    font-size: 11px;
+    letter-spacing: .04em;
+  }
+
+  .desktop-user-selection-layout .chat-context-panel > .sidebar-heading:first-child {
+    margin-top: 2px !important;
+    color: #e1efff;
+    font-size: 13px;
+  }
+
+  .desktop-user-selection-layout .chat-context-panel .user-search {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: stretch;
+    gap: 8px;
+    padding: 0 2px;
+  }
+
+  .desktop-user-selection-layout .chat-context-panel .user-search input {
+    width: 100%;
+    min-width: 0;
+    height: 43px;
+    padding: 0 11px;
+    font-size: 14px;
+  }
+
+  .desktop-user-selection-layout .chat-context-panel .user-search button {
+    min-width: 60px;
+    min-height: 43px;
+    padding: 0 13px;
+    font-size: 13px;
+  }
+
+  .desktop-user-selection-layout .chat-context-panel .user-search-results {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 8px 2px 0;
+    font-size: 12px;
+    line-height: 1.6;
+  }
+
+  .desktop-user-selection-layout .chat-context-panel .user-result {
+    min-height: 48px;
+    padding: 9px 10px;
+    font-size: 13px;
+  }
+
+  .desktop-user-selection-layout .chat-context-panel .user-result button,
+  .desktop-user-selection-layout .chat-context-panel .registration-invite-button {
+    min-height: 40px;
+    font-size: 12px;
+  }
+
+  .desktop-user-selection-layout .chat-context-panel .sidebar-empty {
+    margin: 7px 8px;
+    font-size: 12px;
+    line-height: 1.7;
+  }
+
+  .desktop-user-selection-layout .chat-context-panel .invitation-list,
+  .desktop-user-selection-layout .chat-context-panel .contact-list,
+  .desktop-user-selection-layout .chat-context-panel .conversation-list {
+    min-width: 0;
+    max-height: min(23vh, 215px);
+    padding-right: 2px;
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+
+  .desktop-user-selection-layout .chat-context-panel .sidebar-user-button {
+    min-height: 44px;
+    padding: 10px 11px;
+    font-size: 13px;
+  }
+
+  .desktop-user-selection-layout .chat-context-panel .contact-remove {
+    min-height: 36px;
+    padding: 0 9px;
+    font-size: 11px;
+  }
+
+  .desktop-user-selection-layout .chat-context-panel .sidebar-note {
+    flex: 0 0 auto;
+    margin: 16px 1px 2px;
+  }
+
+  .desktop-user-selection-layout .chat-context-panel .sidebar-note p {
+    font-size: 11px;
+    line-height: 1.7;
+  }
+
+  .desktop-user-selection-layout .app-shell > .chat-panel {
+    min-width: 0;
+  }
+
+  .desktop-user-selection-layout :is(button, input, a):focus-visible {
+    outline: 2px solid rgba(142, 215, 232, .9);
+    outline-offset: 2px;
+  }
+}
+
+@media (min-width: 681px) and (max-width: 900px) {
+  .desktop-user-selection-layout .app-shell {
+    grid-template-columns: minmax(174px, 195px) minmax(190px, 220px) minmax(0, 1fr) !important;
+    gap: 9px;
+  }
+
+  .desktop-user-selection-layout .app-shell > .sidebar:first-child {
+    padding-right: 10px;
+    padding-left: 10px;
+  }
+
+  .desktop-user-selection-layout .chat-context-panel {
+    padding-right: 10px;
+    padding-left: 10px;
+  }
+}
+
+@media (max-width: 680px) {
+  .desktop-user-selection-layout .chat-context-panel {
+    display: none !important;
+  }
+}
