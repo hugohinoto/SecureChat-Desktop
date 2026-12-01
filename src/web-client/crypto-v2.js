@@ -138,12 +138,8 @@ function openVault() {
       const historyStore = request.result.objectStoreNames.contains(LOCAL_HISTORY_STORE)
         ? request.transaction.objectStore(LOCAL_HISTORY_STORE)
         : request.result.createObjectStore(LOCAL_HISTORY_STORE, { keyPath: "cacheKey" });
-      if (!historyStore.indexNames.contains("createdAt")) {
-        historyStore.createIndex("createdAt", "createdAt", { unique: false });
-      }
-      if (!historyStore.indexNames.contains("expiresAt")) {
-        historyStore.createIndex("expiresAt", "expiresAt", { unique: false });
-      }
+      if (!historyStore.indexNames.contains("createdAt")) historyStore.createIndex("createdAt", "createdAt", { unique: false });
+      if (!historyStore.indexNames.contains("expiresAt")) historyStore.createIndex("expiresAt", "expiresAt", { unique: false });
     };
     request.onsuccess = () => {
       request.result.onversionchange = () => request.result.close();
@@ -152,7 +148,7 @@ function openVault() {
     request.onerror = () => reject(request.error);
     request.onblocked = () => reject(cryptoError(
       "CRYPTO_LOCAL_HISTORY_DATABASE_BLOCKED",
-      "端末内履歴データベースを更新できません。他のSecureChatタブを閉じて再読み込みしてください。"
+      "端末内履歴データベースを更新できません。他のSecureChatウィンドウを閉じて再読み込みしてください。"
     ));
   });
 }
@@ -515,7 +511,6 @@ async function recoverPendingLocalHistoryPrunes(context) {
   }
 }
 
-
 async function createDeviceVault(userId) {
   const deviceId = "SC_" + crypto.randomUUID().replace(/-/g, "").slice(0, 32);
   const storePassphrase = toBase64Url(crypto.getRandomValues(new Uint8Array(32)));
@@ -701,9 +696,7 @@ async function processOutgoingRequest(context, request, roomSession = null, purp
 
     if (request.type === RequestType.ToDevice) {
       let metadata = roomSession;
-      if (!metadata && request.event_type === "m.room.encrypted") {
-        metadata = await getVaultRecord(ROOM_SESSION_STORE, request.id);
-      }
+      if (!metadata && request.event_type === "m.room.encrypted") metadata = await getVaultRecord(ROOM_SESSION_STORE, request.id);
       const toDevicePurpose = metadata ? "room-key" : (request.event_type === "m.room.encrypted" ? purpose : undefined);
       if (request.event_type === "m.room.encrypted" && !metadata && toDevicePurpose !== "olm-session") {
         throw cryptoError("CRYPTO_ROOM_SESSION_METADATA_MISSING", "鍵配送要求に失効世代情報がありません。安全のため送信を停止しました。");
@@ -757,19 +750,13 @@ async function recoverPendingRoomKeyShares(context) {
       if (!metadata) {
         await context.machine.markRequestAsSent(request.id, request.type, JSON.stringify({ discarded: true, reason: "missing-room-session-metadata" }));
         mustInvalidate = true;
-      } else {
-        registeredSessions.set(metadata.conversation_id + ":" + metadata.session_id, metadata);
-      }
-    } finally {
-      request.free?.();
-    }
+      } else registeredSessions.set(metadata.conversation_id + ":" + metadata.session_id, metadata);
+    } finally { request.free?.(); }
   }
   for (const metadata of registeredSessions.values()) {
     try {
       await api("/api/crypto/conversations/" + encodeURIComponent(metadata.conversation_id) + "/sessions", {
-        deviceId: context.deviceId,
-        method: "POST",
-        body: { session_id: metadata.session_id, expected_epoch: metadata.expected_epoch }
+        deviceId: context.deviceId, method: "POST", body: { session_id: metadata.session_id, expected_epoch: metadata.expected_epoch }
       });
     } catch (error) {
       if (error.code !== "CRYPTO_MEGOLM_SESSION_STALE") throw error;
@@ -879,19 +866,13 @@ export async function initializeCryptoV2(options) {
       typeof options.authorizeDevice !== "function" || !options.signingPrivateKey) {
     throw cryptoError("CRYPTO_IDENTITY_REQUIRED", "アカウント本人確認鍵を読み込めません。");
   }
-  const authOnly = deviceAuthContexts.get(userId);
-  if (authOnly) {
-    deviceAuthContexts.delete(userId);
-    try { authOnly.machine?.close(); } catch {}
-  }
   if (machines.has(userId)) return machines.get(userId);
   if (initializers.has(userId)) return initializers.get(userId);
   const initializer = (async () => {
     await acquireDeviceOwnership(userId);
     try {
       if (machines.has(userId)) return machines.get(userId);
-      // Use the deployed public asset path explicitly; bundling can change import.meta.url.
-      await initAsync(new URL("/pkg/matrix_sdk_crypto_wasm_bg.wasm", window.location.origin));
+      await initAsync();
       const vault = await createDeviceVault(userId);
       const machine = await OlmMachine.initialize(
         new UserId(matrixUserId(userId)),
@@ -1095,15 +1076,13 @@ async function prepareRoom(context, conversationId, peerUserId) {
     roomSettings.free();
     room.free();
   }
-  // Do not distribute a room key here. The sender must first encrypt one
-  // message, register its session ID/current epoch with the Worker, and only
-  // then release the pending Olm-encrypted room-key requests.
+  // Room-key distribution is deferred until a session ID has been registered
+  // against the current server epoch.
   await registerAndTrustParticipants(context, peerUserId);
 }
 
 export async function getConversationCryptoMode(userId, conversationId) {
-  const key = String(userId).toLowerCase();
-  const context = machines.get(key) || deviceAuthContexts.get(key);
+  const context = machines.get(String(userId).toLowerCase());
   if (!context) throw cryptoError("CRYPTO_DEVICE_NOT_INITIALIZED", "この端末の暗号鍵が初期化されていません。");
   return api("/api/crypto/conversations/" + encodeURIComponent(conversationId) + "/mode", {
     deviceId: context.deviceId
