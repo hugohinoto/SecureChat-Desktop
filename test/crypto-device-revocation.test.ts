@@ -5,12 +5,16 @@ import test from "node:test";
 
 const app = readFileSync(join(__dirname, "../src/renderer/web-client/app.js"), "utf8");
 const crypto = readFileSync(join(__dirname, "../src/renderer/web-client/crypto-v2.js"), "utf8");
+const cryptoSource = readFileSync(join(__dirname, "../../src/web-client/crypto-v2.js"), "utf8");
+const copyScript = readFileSync(join(__dirname, "../../scripts/copy-renderer.cjs"), "utf8");
 
-test("desktop syncs immediately after revoking another device", () => {
-  const revoke = app.indexOf("const result=await cryptoV2Module.revokeCryptoDevice(currentUser.userId,device.deviceId)");
-  assert.ok(revoke >= 0);
-  const sync = app.indexOf("await cryptoV2Module.syncCryptoV2(currentUser.userId)", revoke);
-  assert.ok(sync > revoke, "desktop must process the server revocation event immediately after the revoke succeeds");
+test("desktop revocation immediately syncs epochs inside the crypto client", () => {
+  assert.match(app, /await cryptoV2Module\.revokeCryptoDevice\(currentUser\.userId,device\.deviceId\)/);
+  const revokeStart = crypto.indexOf("export async function revokeCryptoDevice");
+  const post = crypto.indexOf('await api("/api/crypto/devices/"', revokeStart);
+  const sync = crypto.indexOf("await syncCryptoV2(userId)", post);
+  assert.ok(revokeStart >= 0 && post > revokeStart && sync > post,
+    "the crypto client must sync the server epoch after revocation succeeds");
 });
 
 test("desktop processes owner revocation events by invalidating every account conversation", () => {
@@ -20,9 +24,17 @@ test("desktop processes owner revocation events by invalidating every account co
   assert.match(crypto, /await api\("\/api\/crypto\/sync\/ack"/);
 });
 
-test("desktop does not acknowledge a revocation event until invalidation completes", () => {
+test("desktop consumes state-based epochs before acknowledging legacy inbox events", () => {
   const syncStart = crypto.indexOf("export async function syncCryptoV2");
-  const invalidation = crypto.indexOf("await context.machine.invalidateGroupSession(room)", syncStart);
+  const epochSync = crypto.indexOf("for (const item of data.revocation_epochs || [])", syncStart);
+  const invalidate = crypto.indexOf("await context.machine.invalidateGroupSession(room)", epochSync);
   const ack = crypto.indexOf('await api("/api/crypto/sync/ack"', syncStart);
-  assert.ok(syncStart >= 0 && invalidation > syncStart && ack > invalidation);
+  assert.ok(syncStart >= 0 && epochSync > syncStart && invalidate > epochSync && ack > invalidate);
+});
+
+test("desktop renderer crypto source is copied from one canonical source file", () => {
+  assert.ok(copyScript.includes('path.join(root, "src", "web-client")'));
+  assert.ok(copyScript.includes('path.join(target, "web-client")'));
+  assert.equal(crypto, cryptoSource,
+    "dist/src/renderer/web-client/crypto-v2.js must be an exact build copy of src/web-client/crypto-v2.js");
 });
