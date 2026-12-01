@@ -534,7 +534,7 @@ function formatCryptoDeviceTime(value) {
   }
 }
 async function refreshCryptoDeviceList() {
-  if(!cryptoV2Ready || !cryptoV2Module || !currentUser || !el.cryptoV2DeviceList)return;
+  if(!cryptoV2Ready||!cryptoV2Module||!currentUser||!el.cryptoV2DeviceList)return;
   el.cryptoV2DeviceList.textContent="端末一覧を確認しています…";
   try {
     const [result,state]=await Promise.all([
@@ -544,6 +544,7 @@ async function refreshCryptoDeviceList() {
     const currentDeviceId=state.deviceId;
     el.cryptoV2DeviceList.replaceChildren();
     const devices=Array.isArray(result.devices)?result.devices:[];
+    const pendingCount=devices.filter(device=>device.approvalRequired&&!device.revokedAt).length;
     if(!devices.length) {
       const empty=document.createElement("p");
       empty.textContent="登録済み端末はありません。";
@@ -555,47 +556,70 @@ async function refreshCryptoDeviceList() {
       row.className="crypto-v2-device-row";
       const info=document.createElement("div");
       info.className="crypto-v2-device-info";
-      const title=document.createElement("strong");
       const isCurrent=device.deviceId===currentDeviceId;
+      const pending=!!device.approvalRequired&&!device.revokedAt;
+      const title=document.createElement("strong");
       title.textContent=(device.displayName||"SecureChat端末")+" · "+(isCurrent?"この端末":device.deviceId);
       const meta=document.createElement("span");
       meta.textContent=device.revokedAt
         ? "失効済み · "+formatCryptoDeviceTime(device.revokedAt)
+        : pending ? "承認待ち · 承認されるまで鍵交換・送受信はできません。"
+        : !device.deviceAuthRegistered ? "端末認証の初期設定が必要です。最新のSecureChatで起動してください。"
         : "最終確認: "+formatCryptoDeviceTime(device.lastSeenAt);
       const created=document.createElement("small");
       created.textContent="登録: "+formatCryptoDeviceTime(device.createdAt);
       info.append(title,meta,created);
       row.append(info);
-      if(!isCurrent) {
-        const alreadyRevoked=!!device.revokedAt;
+      if(!isCurrent&&pending) {
+        const approve=document.createElement("button");
+        approve.type="button";
+        approve.className="crypto-v2-revoke-button";
+        approve.textContent="この端末を承認";
+        approve.addEventListener("click",async()=>{
+          if(!confirm("この端末をアカウントの信頼済み暗号化端末として承認しますか？"))return;
+          approve.disabled=true;
+          try {
+            await cryptoV2Module.approveCryptoDevice(currentUser.userId,device.deviceId);
+            toast("端末を承認しました。");
+            await refreshCryptoDeviceList();
+          } catch(error) {
+            showError(error,"端末を承認できません: ");
+            approve.disabled=false;
+          }
+        });
+        row.append(approve);
+      } else if(!isCurrent&&!device.revokedAt) {
         const revoke=document.createElement("button");
         revoke.type="button";
         revoke.className="crypto-v2-revoke-button";
-        revoke.textContent=alreadyRevoked?"失効通知を再送":"この端末を失効";
+        revoke.textContent="この端末を失効";
         revoke.addEventListener("click",async()=>{
-          const promptText=alreadyRevoked
-            ? "この端末の失効通知を残存端末へ再送しますか？"
-            : "この端末を失効しますか？次回同期以降、失効端末には新しい会話鍵が共有されません。既に保存・複製されたデータを消去できるわけではありません。";
+          const promptText="この端末を失効しますか？既に保存・複製されたデータを消去できるわけではありません。";
           if(!confirm(promptText))return;
           revoke.disabled=true;
           try {
-            const result=await cryptoV2Module.revokeCryptoDevice(currentUser.userId,device.deviceId);
-            await cryptoV2Module.syncCryptoV2(currentUser.userId);
-            toast("失効通知を "+Number(result.notifiedDevices||0)+" 台の端末へ送信しました。");
+            await cryptoV2Module.revokeCryptoDevice(currentUser.userId,device.deviceId);
+            toast("端末の失効を反映しました。");
             await refreshCryptoDeviceList();
           } catch(error) {
-            showError(error,"端末の失効通知を送信できません: ");
+            showError(error,"端末を失効できません: ");
             revoke.disabled=false;
           }
         });
         row.append(revoke);
-      } else if(isCurrent && !device.revokedAt) {
+      } else if(isCurrent) {
         const current=document.createElement("span");
         current.className="crypto-v2-current-device";
-        current.textContent="使用中";
+        current.textContent=pending?"承認待ち":"使用中";
         row.append(current);
       }
       el.cryptoV2DeviceList.append(row);
+    }
+    if(pendingCount) {
+      const notice=document.createElement("p");
+      notice.className="settings-muted";
+      notice.textContent="承認待ち端末: "+pendingCount+" 台。承認されるまで鍵交換・送受信はできません。";
+      el.cryptoV2DeviceList.prepend(notice);
     }
   } catch(error) {
     el.cryptoV2DeviceList.textContent="端末一覧を取得できません: "+(error.code||"CRYPTO_DEVICE_LIST_ERROR");
