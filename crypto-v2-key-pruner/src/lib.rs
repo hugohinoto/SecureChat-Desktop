@@ -20,6 +20,8 @@ async fn advance_session(
         return Err(js_error("Stored Megolm session ID did not match the requested session."));
     }
     let current_index = current.first_known_index();
+    // A previous interrupted attempt may already have committed a later ratchet.
+    // Never move the stored session backwards or fail a safely completed retry.
     if current_index >= next_index {
         return Ok(true);
     }
