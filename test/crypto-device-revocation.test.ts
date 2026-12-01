@@ -30,6 +30,8 @@ test("desktop consumes state-based epochs before acknowledging legacy inbox even
   const invalidate = crypto.indexOf("await context.machine.invalidateGroupSession(room)", epochSync);
   const ack = crypto.indexOf('await api("/api/crypto/sync/ack"', syncStart);
   assert.ok(syncStart >= 0 && epochSync > syncStart && invalidate > epochSync && ack > invalidate);
+  assert.match(crypto, /processedEventIds\.push\(item\.id\)/);
+  assert.match(crypto, /const eventIds = processedEventIds/);
 });
 
 test("desktop device requests are bound to a device-held Ed25519 token", () => {
