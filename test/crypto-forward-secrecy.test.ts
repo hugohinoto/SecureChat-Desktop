@@ -30,6 +30,7 @@ test("Desktop encrypts same-device history before retiring the matching Megolm k
   assert.match(cryptoSource, /LOCAL_HISTORY_RETENTION_MS\s*=\s*60 \* 60 \* 1000/);
   assert.match(cryptoSource, /pruningPending/);
   assert.match(cryptoSource, /recoverPendingLocalHistoryPrunes\(context\)/);
+  assert.match(cryptoSource, /export const __cryptoV2TestHooks[\\s\\S]*recoverPendingLocalHistoryPrunes/);
 });
 
 test("Desktop releases every decrypted WASM event before closing its OlmMachine", () => {
