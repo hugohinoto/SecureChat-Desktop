@@ -4,6 +4,7 @@ import {
   OlmMachine,
   UserId,
   DeviceId,
+  DeviceKeyId,
   RoomId,
   RequestType,
   DeviceLists,
@@ -23,9 +24,11 @@ const ROOM_SESSION_STORE = "room-key-share-metadata";
 const REVOCATION_EPOCH_STORE = "revocation-epochs";
 const PENDING_ROOM_SHARE_STORE = "pending-room-key-shares";
 const DEVICE_HEADER = "X-SecureChat-Device";
+const DEVICE_TOKEN_HEADER = "X-SecureChat-Device-Token";
 // One Megolm session per message: session keys are delivered through the Olm Double Ratchet.
 // Never reuse a group ratchet for a second message; a Megolm-key compromise is limited to one message.
 const machines = new Map();
+const deviceAuthTokens = new Map();
 const initializers = new Map();
 const roomLocks = new Map();
 const syncLocks = new Map();
@@ -44,6 +47,33 @@ function fromBase64(value) {
 
 function toBase64Url(bytes) {
   return toBase64(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function deriveDeviceAuthToken(storePassphrase, userId, deviceId) {
+  const material = new TextEncoder().encode("SecureChat device-auth derivation v1\\n" + userId + "\\n" + deviceId + "\\n" + storePassphrase);
+  return crypto.subtle.digest("SHA-256", material).then(digest => toBase64Url(new Uint8Array(digest)));
+}
+
+async function signDeviceAuthToken(machine, matrixUserIdValue, userId, deviceId, token) {
+  const message = "SecureChat device-auth v1\\n" + userId + "\\n" + deviceId + "\\n" + token;
+  const signatures = await machine.sign(message);
+  try {
+    const signature = signatures.getSignature(new UserId(matrixUserIdValue), new DeviceKeyId("ed25519:" + deviceId));
+    if (!signature) throw cryptoError("CRYPTO_DEVICE_AUTH_SIGNATURE_MISSING", "この端末の署名鍵を取得できません。");
+    return signature.toBase64();
+  } finally { signatures.free?.(); }
+}
+
+async function registerDeviceAuthToken(context) {
+  return api("/api/crypto/devices/auth-token", {
+    deviceId: context.deviceId,
+    deviceAuthToken: context.deviceAuthToken,
+    method: "POST",
+    body: {
+      device_auth_token: context.deviceAuthToken,
+      device_auth_signature: context.deviceAuthSignature
+    }
+  });
 }
 
 function matrixUserId(userId) {
@@ -181,7 +211,7 @@ async function createDeviceVault(userId) {
   };
 }
 
-async function api(path, { deviceId, method = "GET", body } = {}) {
+async function api(path, { deviceId, deviceAuthToken, method = "GET", body } = {}) {
   const response = await fetch(path, {
     method,
     credentials: "same-origin",
@@ -189,7 +219,8 @@ async function api(path, { deviceId, method = "GET", body } = {}) {
     headers: {
       Accept: "application/json",
       ...(body ? { "Content-Type": "application/json" } : {}),
-      ...(deviceId ? { [DEVICE_HEADER]: deviceId } : {})
+      ...(deviceId ? { [DEVICE_HEADER]: deviceId } : {}),
+      ...((deviceAuthToken || deviceAuthTokens.get(deviceId)) ? { [DEVICE_TOKEN_HEADER]: deviceAuthToken || deviceAuthTokens.get(deviceId) } : {})
     },
     ...(body ? { body: JSON.stringify(body) } : {})
   });
@@ -259,7 +290,12 @@ async function processOutgoingRequest(context, request, roomSession = null, purp
       const result = await api("/api/crypto/keys/upload", {
         deviceId: context.deviceId,
         method: "POST",
-        body: { ...body, ...(authorization ? { account_authorization_signature: authorization } : {}) }
+        body: {
+          ...body,
+          ...(authorization ? { account_authorization_signature: authorization } : {}),
+          device_auth_token: context.deviceAuthToken,
+          device_auth_signature: context.deviceAuthSignature
+        }
       });
       await context.machine.markRequestAsSent(request.id, request.type, JSON.stringify(result));
       return;
@@ -482,23 +518,33 @@ export async function initializeCryptoV2(options) {
         vault.storeName,
         vault.storePassphrase
       );
+      const authToken = await deriveDeviceAuthToken(vault.storePassphrase, userId, vault.deviceId);
       const context = {
         userId,
         internalUserId: options.internalUserId,
         matrixUserId: matrixUserId(userId),
         deviceId: vault.deviceId,
+        deviceAuthToken: authToken,
+        deviceAuthSignature: await signDeviceAuthToken(machine, matrixUserId(userId), userId, vault.deviceId, authToken),
         signingPrivateKey: options.signingPrivateKey,
         authorizeDevice: options.authorizeDevice,
         machine
       };
+      deviceAuthTokens.set(vault.deviceId, authToken);
       machines.set(userId, context);
+      try { await registerDeviceAuthToken(context); }
+      catch (error) {
+        if (error.code !== "CRYPTO_DEVICE_NOT_FOUND" && error.code !== "CRYPTO_DEVICE_NOT_REGISTERED") throw error;
+      }
       await recoverPendingRoomKeyShares(context);
       await flushOutgoing(context);
+      await registerDeviceAuthToken(context);
       return context;
     } catch (error) {
       const context = machines.get(userId);
       if (context) {
         machines.delete(userId);
+        deviceAuthTokens.delete(context.deviceId);
         try { context.machine.close(); } catch {}
       }
       releaseDeviceOwnership(userId);
