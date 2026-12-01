@@ -5,13 +5,14 @@ import test from "node:test";
 
 const crypto = readFileSync(join(__dirname, "../src/renderer/web-client/crypto-v2.js"), "utf8");
 const cryptoSource = readFileSync(join(__dirname, "../../src/web-client/crypto-v2.js"), "utf8");
+const prunerSource = readFileSync(join(__dirname, "../../crypto-v2-key-pruner/src/lib.rs"), "utf8");
 
 test("Desktop uses one Megolm session per outgoing message and advances inbound ratchets", () => {
   assert.match(cryptoSource, /rotationPeriodMessages\s*=\s*1n/);
   assert.match(cryptoSource, /readMegolmMessageIndex\(encryptedEvent\.ciphertext\)\s*!==\s*0/);
   assert.match(cryptoSource, /advance_inbound_megolm_session\(/);
-  assert.match(cryptoSource, /current\.export_at_index\(next_index\)/);
-  assert.match(cryptoSource, /save_inbound_group_sessions\(vec!\[advanced\], None\)/);
+  assert.match(prunerSource, /current\.export_at_index\(next_index\)/);
+  assert.match(prunerSource, /save_inbound_group_sessions\(vec!\[advanced\], None\)/);
   assert.match(cryptoSource, /await currentMachine\.invalidateGroupSession\(room\)/);
 });
 
