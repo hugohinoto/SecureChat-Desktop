@@ -54,6 +54,8 @@ test("desktop registers a Megolm session before releasing room-key requests or s
   const message = sendFlow.indexOf('"/messages"');
   assert.ok(start >= 0 && share >= 0 && encrypt > share && persist > encrypt &&
     register > persist && distribute > register && message > distribute);
+  assert.match(sendFlow, /expected_epoch: expectedEpoch/);
+  assert.match(sendFlow, /REVOCATION_EPOCH_STORE/);
 });
 
 test("desktop persists pending room-key metadata and recovers interrupted shares after restart", () => {
