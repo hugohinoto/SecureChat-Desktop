@@ -5,8 +5,9 @@ concurrency:
 on:
   push:
     branches: [main]
+  # Also run CI for dependent feature branches (for example, a security PR
+  # stacked on a test-only prerequisite PR) rather than silently skipping them.
   pull_request:
-    branches: [main]
 jobs:
   test:
     runs-on: ubuntu-latest
