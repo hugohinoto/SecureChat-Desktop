@@ -1,4 +1,5 @@
 import { createDeviceVaultRecord, unlockDeviceVaultRecord } from "./device-vault.js";
+import initFsKeyPruner, { advance_inbound_megolm_session } from "./pkg/securechat_fs_key_pruner.js";
 import {
   initAsync,
   OlmMachine,
@@ -23,6 +24,9 @@ const VAULT_STORE = "devices";
 const ROOM_SESSION_STORE = "room-key-share-metadata";
 const REVOCATION_EPOCH_STORE = "revocation-epochs";
 const PENDING_ROOM_SHARE_STORE = "pending-room-key-shares";
+const REPLAY_STORE = "replayed-events";
+const LOCAL_HISTORY_STORE = "local-decrypted-history";
+const LOCAL_HISTORY_RETENTION_MS = 60 * 60 * 1000;
 const DEVICE_HEADER = "X-SecureChat-Device";
 const DEVICE_TOKEN_HEADER = "X-SecureChat-Device-Token";
 // One Megolm session per message: session keys are delivered through the Olm Double Ratchet.
@@ -34,6 +38,7 @@ const roomLocks = new Map();
 const syncLocks = new Map();
 const machineLocks = new Map();
 const deviceOwnership = new Map();
+let fsKeyPrunerInitialization = null;
 
 function toBase64(bytes) {
   let binary = "";
@@ -43,6 +48,14 @@ function toBase64(bytes) {
 
 function fromBase64(value) {
   return Uint8Array.from(atob(value), char => char.charCodeAt(0));
+}
+
+function fromBase64Url(value) {
+  if (typeof value !== "string" || !/^[A-Za-z0-9_-]+$/.test(value)) {
+    throw cryptoError("CRYPTO_LOCAL_HISTORY_KEY_INVALID", "端末内履歴鍵の形式が不正です。");
+  }
+  const normalized = value.replace(/-/g, "+").replace(/_/g, "/");
+  return fromBase64(normalized + "=".repeat((4 - normalized.length % 4) % 4));
 }
 
 function toBase64Url(bytes) {
@@ -105,10 +118,13 @@ function cryptoError(code, message) {
 
 function openVault() {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(VAULT_DB, 3);
+    const request = indexedDB.open(VAULT_DB, 5);
     request.onupgradeneeded = () => {
       if (!request.result.objectStoreNames.contains(VAULT_STORE)) {
         request.result.createObjectStore(VAULT_STORE, { keyPath: "userId" });
+      }
+      if (!request.result.objectStoreNames.contains(REPLAY_STORE)) {
+        request.result.createObjectStore(REPLAY_STORE, { keyPath: "fingerprint" });
       }
       if (!request.result.objectStoreNames.contains(ROOM_SESSION_STORE)) {
         request.result.createObjectStore(ROOM_SESSION_STORE, { keyPath: "requestId" });
@@ -119,9 +135,25 @@ function openVault() {
       if (!request.result.objectStoreNames.contains(PENDING_ROOM_SHARE_STORE)) {
         request.result.createObjectStore(PENDING_ROOM_SHARE_STORE, { keyPath: "userId" });
       }
+      const historyStore = request.result.objectStoreNames.contains(LOCAL_HISTORY_STORE)
+        ? request.transaction.objectStore(LOCAL_HISTORY_STORE)
+        : request.result.createObjectStore(LOCAL_HISTORY_STORE, { keyPath: "cacheKey" });
+      if (!historyStore.indexNames.contains("createdAt")) {
+        historyStore.createIndex("createdAt", "createdAt", { unique: false });
+      }
+      if (!historyStore.indexNames.contains("expiresAt")) {
+        historyStore.createIndex("expiresAt", "expiresAt", { unique: false });
+      }
     };
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      request.result.onversionchange = () => request.result.close();
+      resolve(request.result);
+    };
     request.onerror = () => reject(request.error);
+    request.onblocked = () => reject(cryptoError(
+      "CRYPTO_LOCAL_HISTORY_DATABASE_BLOCKED",
+      "端末内履歴データベースを更新できません。他のSecureChatタブを閉じて再読み込みしてください。"
+    ));
   });
 }
 
@@ -162,6 +194,327 @@ async function deleteVaultRecord(storeName, key) {
     });
   } finally { db.close(); }
 }
+function readVarint(bytes, state, end) {
+  let value = 0;
+  for (let index = 0; index < 5; index++) {
+    if (state.offset >= end) throw cryptoError("CRYPTO_MEGOLM_CIPHERTEXT_INVALID", "Megolm暗号文の長さ情報が不正です。");
+    const byte = bytes[state.offset++];
+    if (index === 4 && (byte & 0xf0) !== 0) {
+      throw cryptoError("CRYPTO_MEGOLM_CIPHERTEXT_INVALID", "Megolmメッセージ番号が範囲外です。");
+    }
+    value |= (byte & 0x7f) << (index * 7);
+    if ((byte & 0x80) === 0) return value >>> 0;
+  }
+  throw cryptoError("CRYPTO_MEGOLM_CIPHERTEXT_INVALID", "Megolm暗号文の可変長整数が不正です。");
+}
+
+export function readMegolmMessageIndex(ciphertext) {
+  if (typeof ciphertext !== "string" || ciphertext.length < 16 || ciphertext.length > 12000 ||
+      !/^[A-Za-z0-9+/_=-]+$/.test(ciphertext) || ciphertext.length % 4 === 1) {
+    throw cryptoError("CRYPTO_MEGOLM_CIPHERTEXT_INVALID", "Megolm暗号文のBase64形式が不正です。");
+  }
+  const normalized = ciphertext.replace(/-/g, "+").replace(/_/g, "/");
+  let bytes;
+  try {
+    bytes = fromBase64(normalized + "=".repeat((4 - normalized.length % 4) % 4));
+  } catch {
+    throw cryptoError("CRYPTO_MEGOLM_CIPHERTEXT_INVALID", "Megolm暗号文を読み取れません。");
+  }
+  const version = bytes[0];
+  const suffixLength = version === 3 ? 72 : version === 4 ? 96 : 0;
+  if (!suffixLength || bytes.length <= suffixLength + 2) {
+    throw cryptoError("CRYPTO_MEGOLM_CIPHERTEXT_INVALID", "未対応または短すぎるMegolm暗号文です。");
+  }
+  const payloadEnd = bytes.length - suffixLength;
+  const state = { offset: 1 };
+  if (bytes[state.offset++] !== 0x08) {
+    throw cryptoError("CRYPTO_MEGOLM_CIPHERTEXT_INVALID", "Megolmメッセージ番号フィールドがありません。");
+  }
+  const messageIndex = readVarint(bytes, state, payloadEnd);
+  if (bytes[state.offset++] !== 0x12) {
+    throw cryptoError("CRYPTO_MEGOLM_CIPHERTEXT_INVALID", "Megolm暗号本文フィールドがありません。");
+  }
+  const cipherLength = readVarint(bytes, state, payloadEnd);
+  if (cipherLength < 1 || state.offset + cipherLength !== payloadEnd) {
+    throw cryptoError("CRYPTO_MEGOLM_CIPHERTEXT_INVALID", "Megolm暗号文のペイロード長が一致しません。");
+  }
+  return messageIndex;
+}
+
+async function ensureFsKeyPruner() {
+  if (!fsKeyPrunerInitialization) fsKeyPrunerInitialization = initFsKeyPruner();
+  try {
+    await fsKeyPrunerInitialization;
+  } catch {
+    fsKeyPrunerInitialization = null;
+    throw cryptoError(
+      "CRYPTO_FS_KEY_PRUNER_UNAVAILABLE",
+      "前方秘匿性の鍵消去モジュールを読み込めません。安全のため暗号化セッションを継続できません。"
+    );
+  }
+}
+
+async function localHistoryCryptoKey(context) {
+  if (!context.storePassphrase || !context.deviceId) {
+    throw cryptoError("CRYPTO_LOCAL_HISTORY_KEY_UNAVAILABLE", "端末内履歴の暗号鍵を取得できません。");
+  }
+  if (!context.localHistoryCryptoKeyPromise) {
+    context.localHistoryCryptoKeyPromise = (async () => {
+      const materialBytes = fromBase64Url(context.storePassphrase);
+      if (materialBytes.byteLength !== 32) {
+        throw cryptoError("CRYPTO_LOCAL_HISTORY_KEY_INVALID", "端末内履歴の鍵素材の長さが不正です。");
+      }
+      const material = await crypto.subtle.importKey("raw", materialBytes, "HKDF", false, ["deriveKey"]);
+      return crypto.subtle.deriveKey(
+        {
+          name: "HKDF",
+          hash: "SHA-256",
+          salt: new TextEncoder().encode("SecureChat local history cache v1"),
+          info: new TextEncoder().encode(context.userId + "\n" + context.deviceId)
+        },
+        material,
+        { name: "AES-GCM", length: 256 },
+        false,
+        ["encrypt", "decrypt"]
+      );
+    })();
+  }
+  try {
+    return await context.localHistoryCryptoKeyPromise;
+  } catch (error) {
+    context.localHistoryCryptoKeyPromise = null;
+    throw error;
+  }
+}
+
+async function localHistoryIdentity(context, conversationId, senderUserId, senderDeviceId, encryptedEvent) {
+  if (encryptedEvent?.algorithm !== "m.megolm.v1.aes-sha2" ||
+      typeof encryptedEvent.ciphertext !== "string" ||
+      typeof encryptedEvent.session_id !== "string" ||
+      typeof encryptedEvent.sender_key !== "string" ||
+      typeof encryptedEvent.device_id !== "string") {
+    throw cryptoError("CRYPTO_LOCAL_HISTORY_ENVELOPE_INVALID", "端末内履歴へ保存する暗号化メッセージが不正です。");
+  }
+  const envelope = JSON.stringify({
+    algorithm: encryptedEvent.algorithm,
+    session_id: encryptedEvent.session_id,
+    sender_key: encryptedEvent.sender_key,
+    device_id: encryptedEvent.device_id,
+    ciphertext: encryptedEvent.ciphertext
+  });
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(envelope));
+  const envelopeDigest = toBase64Url(new Uint8Array(digest));
+  const aad = JSON.stringify({
+    version: 1,
+    userId: context.userId,
+    deviceId: context.deviceId,
+    conversationId,
+    senderUserId,
+    senderDeviceId,
+    envelopeDigest
+  });
+  const keyDigest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(aad));
+  return { cacheKey: toBase64Url(new Uint8Array(keyDigest)), aad, envelopeDigest };
+}
+
+async function purgeExpiredLocalHistory() {
+  const db = await openVault();
+  try {
+    await new Promise((resolve, reject) => {
+      const transaction = db.transaction(LOCAL_HISTORY_STORE, "readwrite");
+      const store = transaction.objectStore(LOCAL_HISTORY_STORE);
+      const request = store.index("expiresAt").openCursor(IDBKeyRange.upperBound(Date.now()));
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return;
+        // Never discard the only durable retry marker until the corresponding
+        // inbound Megolm key has actually been advanced.
+        if (cursor.value.pruningPending !== true) cursor.delete();
+        cursor.continue();
+      };
+      request.onerror = () => transaction.abort();
+      transaction.oncomplete = resolve;
+      transaction.onabort = () => reject(transaction.error || new Error("CRYPTO_LOCAL_HISTORY_PURGE_FAILED"));
+      transaction.onerror = () => reject(transaction.error || new Error("CRYPTO_LOCAL_HISTORY_PURGE_FAILED"));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+async function trimLocalHistoryCache() {
+  const db = await openVault();
+  try {
+    await new Promise((resolve, reject) => {
+      const transaction = db.transaction(LOCAL_HISTORY_STORE, "readwrite");
+      const store = transaction.objectStore(LOCAL_HISTORY_STORE);
+      const countRequest = store.count();
+      countRequest.onsuccess = () => {
+        let excess = Math.max(0, Number(countRequest.result || 0) - 5000);
+        if (!excess) return;
+        const cursorRequest = store.index("createdAt").openCursor();
+        cursorRequest.onsuccess = () => {
+          const cursor = cursorRequest.result;
+          if (!cursor || excess <= 0) return;
+          if (cursor.value.pruningPending !== true) {
+            cursor.delete();
+            excess -= 1;
+          }
+          cursor.continue();
+        };
+        cursorRequest.onerror = () => transaction.abort();
+      };
+      countRequest.onerror = () => transaction.abort();
+      transaction.oncomplete = resolve;
+      transaction.onabort = () => reject(transaction.error || new Error("CRYPTO_LOCAL_HISTORY_TRIM_FAILED"));
+      transaction.onerror = () => reject(transaction.error || new Error("CRYPTO_LOCAL_HISTORY_TRIM_FAILED"));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+function normalizedHistoryExpiry(value) {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    return value < 1_000_000_000_000 ? value * 1000 : value;
+  }
+  if (typeof value === "string") {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return Date.now() + LOCAL_HISTORY_RETENTION_MS;
+}
+
+async function saveLocalHistoryMessage(context, conversationId, senderUserId, senderDeviceId, encryptedEvent, body, pruneDirection, expiresAt) {
+  const identity = await localHistoryIdentity(context, conversationId, senderUserId, senderDeviceId, encryptedEvent);
+  const nonce = crypto.getRandomValues(new Uint8Array(12));
+  const encrypted = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv: nonce, additionalData: new TextEncoder().encode(identity.aad), tagLength: 128 },
+    await localHistoryCryptoKey(context),
+    new TextEncoder().encode(body)
+  );
+  const record = {
+    ...identity,
+    userId: context.userId,
+    deviceId: context.deviceId,
+    conversationId,
+    senderUserId,
+    senderDeviceId,
+    sessionId: encryptedEvent.session_id,
+    pruneDirection,
+    pruningPending: Boolean(pruneDirection),
+    nonce: toBase64(nonce),
+    encryptedBody: toBase64(new Uint8Array(encrypted)),
+    createdAt: Date.now(),
+    expiresAt: normalizedHistoryExpiry(expiresAt)
+  };
+  await putVaultRecord(LOCAL_HISTORY_STORE, record);
+  await purgeExpiredLocalHistory();
+  await trimLocalHistoryCache();
+  return record;
+}
+
+async function loadLocalHistoryMessage(context, conversationId, senderUserId, senderDeviceId, encryptedEvent) {
+  const identity = await localHistoryIdentity(context, conversationId, senderUserId, senderDeviceId, encryptedEvent);
+  const record = await getVaultRecord(LOCAL_HISTORY_STORE, identity.cacheKey);
+  if (!record) return null;
+  if (record.aad !== identity.aad || record.userId !== context.userId ||
+      record.deviceId !== context.deviceId || record.conversationId !== conversationId ||
+      record.senderUserId !== senderUserId || record.senderDeviceId !== senderDeviceId ||
+      typeof record.nonce !== "string" || typeof record.encryptedBody !== "string") {
+    throw cryptoError("CRYPTO_LOCAL_HISTORY_INTEGRITY_FAILED", "端末内履歴の関連情報が一致しません。");
+  }
+  try {
+    const plaintext = await crypto.subtle.decrypt(
+      {
+        name: "AES-GCM",
+        iv: fromBase64(record.nonce),
+        additionalData: new TextEncoder().encode(identity.aad),
+        tagLength: 128
+      },
+      await localHistoryCryptoKey(context),
+      fromBase64(record.encryptedBody)
+    );
+    return { body: new TextDecoder().decode(plaintext), record };
+  } catch {
+    throw cryptoError("CRYPTO_LOCAL_HISTORY_DECRYPT_FAILED", "端末内履歴を復号できません。履歴データが破損している可能性があります。");
+  }
+}
+
+async function markLocalHistoryPruneComplete(record) {
+  await putVaultRecord(LOCAL_HISTORY_STORE, { ...record, pruningPending: false, prunedAt: Date.now() });
+}
+
+async function getLocalHistoryRecords() {
+  const db = await openVault();
+  try {
+    return await new Promise((resolve, reject) => {
+      const transaction = db.transaction(LOCAL_HISTORY_STORE, "readonly");
+      const request = transaction.objectStore(LOCAL_HISTORY_STORE).getAll();
+      request.onsuccess = () => resolve(request.result || []);
+      request.onerror = () => reject(request.error || new Error("CRYPTO_LOCAL_HISTORY_READ_FAILED"));
+      transaction.onabort = () => reject(transaction.error || new Error("CRYPTO_LOCAL_HISTORY_READ_FAILED"));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+async function retireMegolmSession(context, conversationId, sessionId, direction) {
+  const currentMachine = context.machine;
+  if (!currentMachine || !context.storeName || !context.storePassphrase) {
+    throw cryptoError("CRYPTO_FS_MACHINE_UNAVAILABLE", "前方秘匿性の鍵を消去するための端末暗号ストアがありません。");
+  }
+  const room = roomId(conversationId);
+  let operationError = null;
+  let machineClosed = false;
+  try {
+    if (direction === "outbound") await currentMachine.invalidateGroupSession(room);
+    currentMachine.close();
+    context.machine = null;
+    machineClosed = true;
+    await ensureFsKeyPruner();
+    const advanced = await advance_inbound_megolm_session(
+      context.storeName, context.storePassphrase, room.toString(), sessionId, 1
+    );
+    if (direction === "inbound" && advanced !== true) {
+      throw cryptoError("CRYPTO_FS_INBOUND_SESSION_MISSING", "受信したMegolm鍵を安全に前進できませんでした。");
+    }
+  } catch (error) {
+    operationError = error;
+  } finally {
+    if (machineClosed) {
+      try {
+        context.machine = await OlmMachine.initialize(
+          new UserId(context.matrixUserId),
+          new DeviceId(context.deviceId),
+          context.storeName,
+          context.storePassphrase
+        );
+      } catch {
+        context.machine = null;
+        operationError = cryptoError(
+          "CRYPTO_FS_MACHINE_REOPEN_FAILED",
+          "鍵の前進処理後に暗号ストアを再起動できません。再読み込みするまで暗号化を停止します。"
+        );
+      }
+    } else {
+      context.machine = currentMachine;
+    }
+    room.free();
+  }
+  if (operationError) throw operationError;
+}
+
+async function recoverPendingLocalHistoryPrunes(context) {
+  const records = await getLocalHistoryRecords();
+  for (const record of records) {
+    if (record.userId !== context.userId || record.deviceId !== context.deviceId || record.pruningPending !== true) continue;
+    await retireMegolmSession(context, record.conversationId, record.sessionId, record.pruneDirection);
+    await markLocalHistoryPruneComplete(record);
+  }
+}
+
 
 async function createDeviceVault(userId) {
   const deviceId = "SC_" + crypto.randomUUID().replace(/-/g, "").slice(0, 32);
@@ -348,7 +701,9 @@ async function processOutgoingRequest(context, request, roomSession = null, purp
 
     if (request.type === RequestType.ToDevice) {
       let metadata = roomSession;
-      if (!metadata && request.event_type === "m.room.encrypted") metadata = await getVaultRecord(ROOM_SESSION_STORE, request.id);
+      if (!metadata && request.event_type === "m.room.encrypted") {
+        metadata = await getVaultRecord(ROOM_SESSION_STORE, request.id);
+      }
       const toDevicePurpose = metadata ? "room-key" : (request.event_type === "m.room.encrypted" ? purpose : undefined);
       if (request.event_type === "m.room.encrypted" && !metadata && toDevicePurpose !== "olm-session") {
         throw cryptoError("CRYPTO_ROOM_SESSION_METADATA_MISSING", "鍵配送要求に失効世代情報がありません。安全のため送信を停止しました。");
@@ -402,13 +757,19 @@ async function recoverPendingRoomKeyShares(context) {
       if (!metadata) {
         await context.machine.markRequestAsSent(request.id, request.type, JSON.stringify({ discarded: true, reason: "missing-room-session-metadata" }));
         mustInvalidate = true;
-      } else registeredSessions.set(metadata.conversation_id + ":" + metadata.session_id, metadata);
-    } finally { request.free?.(); }
+      } else {
+        registeredSessions.set(metadata.conversation_id + ":" + metadata.session_id, metadata);
+      }
+    } finally {
+      request.free?.();
+    }
   }
   for (const metadata of registeredSessions.values()) {
     try {
       await api("/api/crypto/conversations/" + encodeURIComponent(metadata.conversation_id) + "/sessions", {
-        deviceId: context.deviceId, method: "POST", body: { session_id: metadata.session_id, expected_epoch: metadata.expected_epoch }
+        deviceId: context.deviceId,
+        method: "POST",
+        body: { session_id: metadata.session_id, expected_epoch: metadata.expected_epoch }
       });
     } catch (error) {
       if (error.code !== "CRYPTO_MEGOLM_SESSION_STALE") throw error;
@@ -518,13 +879,19 @@ export async function initializeCryptoV2(options) {
       typeof options.authorizeDevice !== "function" || !options.signingPrivateKey) {
     throw cryptoError("CRYPTO_IDENTITY_REQUIRED", "アカウント本人確認鍵を読み込めません。");
   }
+  const authOnly = deviceAuthContexts.get(userId);
+  if (authOnly) {
+    deviceAuthContexts.delete(userId);
+    try { authOnly.machine?.close(); } catch {}
+  }
   if (machines.has(userId)) return machines.get(userId);
   if (initializers.has(userId)) return initializers.get(userId);
   const initializer = (async () => {
     await acquireDeviceOwnership(userId);
     try {
       if (machines.has(userId)) return machines.get(userId);
-      await initAsync();
+      // Use the deployed public asset path explicitly; bundling can change import.meta.url.
+      await initAsync(new URL("/pkg/matrix_sdk_crypto_wasm_bg.wasm", window.location.origin));
       const vault = await createDeviceVault(userId);
       const machine = await OlmMachine.initialize(
         new UserId(matrixUserId(userId)),
@@ -538,6 +905,9 @@ export async function initializeCryptoV2(options) {
         internalUserId: options.internalUserId,
         matrixUserId: matrixUserId(userId),
         deviceId: vault.deviceId,
+        storeName: vault.storeName,
+        storePassphrase: vault.storePassphrase,
+        localHistoryCryptoKeyPromise: null,
         deviceAuthToken: authToken,
         deviceAuthSignature: await signDeviceAuthToken(machine, matrixUserId(userId), userId, vault.deviceId, authToken),
         signingPrivateKey: options.signingPrivateKey,
@@ -551,6 +921,8 @@ export async function initializeCryptoV2(options) {
         if (error.code !== "CRYPTO_DEVICE_NOT_FOUND" && error.code !== "CRYPTO_DEVICE_NOT_REGISTERED") throw error;
       }
       await recoverPendingRoomKeyShares(context);
+      await recoverPendingLocalHistoryPrunes(context);
+      await purgeExpiredLocalHistory();
       await flushOutgoing(context);
       await registerDeviceAuthToken(context);
       await recoverDeviceApproval(context);
@@ -723,13 +1095,15 @@ async function prepareRoom(context, conversationId, peerUserId) {
     roomSettings.free();
     room.free();
   }
-  // Room-key distribution is deferred until a session ID has been registered
-  // against the current server epoch.
+  // Do not distribute a room key here. The sender must first encrypt one
+  // message, register its session ID/current epoch with the Worker, and only
+  // then release the pending Olm-encrypted room-key requests.
   await registerAndTrustParticipants(context, peerUserId);
 }
 
 export async function getConversationCryptoMode(userId, conversationId) {
-  const context = machines.get(String(userId).toLowerCase());
+  const key = String(userId).toLowerCase();
+  const context = machines.get(key) || deviceAuthContexts.get(key);
   if (!context) throw cryptoError("CRYPTO_DEVICE_NOT_INITIALIZED", "この端末の暗号鍵が初期化されていません。");
   return api("/api/crypto/conversations/" + encodeURIComponent(conversationId) + "/mode", {
     deviceId: context.deviceId
@@ -781,6 +1155,7 @@ export async function encryptConversationMessage(userId, conversationId, peerUse
   const key = String(userId).toLowerCase();
   const context = machines.get(key);
   if (!context) throw cryptoError("CRYPTO_DEVICE_NOT_INITIALIZED", "この端末の暗号鍵が初期化されていません。");
+  if (typeof text !== "string") throw cryptoError("CRYPTO_MESSAGE_FORMAT_INVALID", "送信するメッセージ本文が不正です。");
   await syncCryptoV2(userId);
   return withMachineLock(key, () => withRoomLock(conversationId, async () => {
     await prepareRoom(context, conversationId, peerUserId);
@@ -789,6 +1164,10 @@ export async function encryptConversationMessage(userId, conversationId, peerUse
     const sharingStrategy = CollectStrategy.onlyTrustedDevices();
     let requests = [];
     let requestIds = [];
+    let sessionIdToRetire = null;
+    let historyRecord = null;
+    let sessionRetired = false;
+    let result = null;
     const processed = new Set();
     try {
       settings.algorithm = EncryptionAlgorithm.MegolmV1AesSha2;
@@ -820,6 +1199,14 @@ export async function encryptConversationMessage(userId, conversationId, peerUse
       if (typeof encryptedEvent.session_id !== "string" || !encryptedEvent.session_id) {
         throw cryptoError("CRYPTO_MEGOLM_SESSION_INVALID", "暗号SDKからセッションIDを取得できません。");
       }
+      sessionIdToRetire = encryptedEvent.session_id;
+      if (readMegolmMessageIndex(encryptedEvent.ciphertext) !== 0) {
+        throw cryptoError("CRYPTO_MEGOLM_SESSION_REUSED", "新しい暗号セッションのメッセージ番号が0ではありません。送信を停止しました。");
+      }
+      historyRecord = await saveLocalHistoryMessage(
+        context, conversationId, context.matrixUserId, context.deviceId,
+        encryptedEvent, text, "outbound", Date.now() + LOCAL_HISTORY_RETENTION_MS
+      );
       const epochRecord = await getVaultRecord(REVOCATION_EPOCH_STORE, conversationId);
       const expectedEpoch = Number(epochRecord?.epoch);
       if (!Number.isSafeInteger(expectedEpoch) || expectedEpoch < 1) {
@@ -839,19 +1226,21 @@ export async function encryptConversationMessage(userId, conversationId, peerUse
         });
       }
       try {
-        await api("/api/crypto/conversations/" + encodeURIComponent(conversationId) + "/sessions", {
-          deviceId: context.deviceId, method: "POST",
-          body: { session_id: encryptedEvent.session_id, expected_epoch: expectedEpoch }
-        });
+        await api(
+          "/api/crypto/conversations/" + encodeURIComponent(conversationId) + "/sessions",
+          { deviceId: context.deviceId, method: "POST", body: { session_id: encryptedEvent.session_id, expected_epoch: expectedEpoch } }
+        );
       } catch (error) {
         if (error.code === "CRYPTO_MEGOLM_SESSION_STALE") {
-          for (const request of requests) {
+          for (let index = 0; index < requests.length; index++) {
+            const request = requests[index];
+            const requestId = requestIds[index];
+            if (processed.has(requestId)) continue;
             await context.machine.markRequestAsSent(
-              request.id, request.type, JSON.stringify({ discarded: true, reason: "stale-revocation-epoch" })
+              requestId, request.type, JSON.stringify({ discarded: true, reason: "stale-revocation-epoch" })
             );
-            await deleteVaultRecord(ROOM_SESSION_STORE, request.id);
+            await deleteVaultRecord(ROOM_SESSION_STORE, requestId);
           }
-          await context.machine.invalidateGroupSession(room);
           await context.machine.markAllTrackedUsersAsDirty();
           await deleteVaultRecord(PENDING_ROOM_SHARE_STORE, context.userId);
         }
@@ -865,107 +1254,213 @@ export async function encryptConversationMessage(userId, conversationId, peerUse
         await flushOutgoing(context);
       } catch (error) {
         if (error.code === "CRYPTO_MEGOLM_SESSION_STALE") {
-          for (let index = 0; index < requests.length; index++) {
-            const request = requests[index];
-            const requestId = requestIds[index];
-            if (processed.has(requestId)) continue;
+          for (const request of requests) {
             await context.machine.markRequestAsSent(
-              requestId, request.type, JSON.stringify({ discarded: true, reason: "stale-revocation-epoch" })
+              request.id, request.type, JSON.stringify({ discarded: true, reason: "stale-revocation-epoch" })
             );
-            await deleteVaultRecord(ROOM_SESSION_STORE, requestId);
+            await deleteVaultRecord(ROOM_SESSION_STORE, request.id);
           }
-          await context.machine.invalidateGroupSession(room);
           await context.machine.markAllTrackedUsersAsDirty();
           await deleteVaultRecord(PENDING_ROOM_SHARE_STORE, context.userId);
         }
         throw error;
       }
-      let result;
-      try {
-        result = await api(
-          "/api/crypto/conversations/" + encodeURIComponent(conversationId) + "/messages",
-          { deviceId: context.deviceId, method: "POST", body: { encrypted_event: encryptedEvent } }
-        );
-      } catch (error) {
-        if (error.code === "CRYPTO_MEGOLM_SESSION_STALE_OR_REUSED") {
-          await context.machine.invalidateGroupSession(room);
-          await context.machine.markAllTrackedUsersAsDirty();
-          await deleteVaultRecord(PENDING_ROOM_SHARE_STORE, context.userId);
-        }
-        throw error;
-      }
+      result = await api(
+        "/api/crypto/conversations/" + encodeURIComponent(conversationId) + "/messages",
+        { deviceId: context.deviceId, method: "POST", body: { encrypted_event: encryptedEvent } }
+      );
       await deleteVaultRecord(PENDING_ROOM_SHARE_STORE, context.userId);
+      if (result?.expiresAt) {
+        historyRecord = { ...historyRecord, expiresAt: normalizedHistoryExpiry(result.expiresAt) };
+        await putVaultRecord(LOCAL_HISTORY_STORE, historyRecord);
+      }
+      try {
+        await retireMegolmSession(context, conversationId, sessionIdToRetire, "outbound");
+        sessionRetired = true;
+        await markLocalHistoryPruneComplete(historyRecord);
+      } catch {
+        result.fsPrunePending = true;
+      }
       return result;
     } finally {
+      if (sessionIdToRetire && !sessionRetired) {
+        try {
+          await retireMegolmSession(context, conversationId, sessionIdToRetire, "outbound");
+          sessionRetired = true;
+          if (historyRecord) await markLocalHistoryPruneComplete(historyRecord);
+          if (result) result.fsPrunePending = false;
+        } catch {
+          if (result) result.fsPrunePending = true;
+        }
+      } else if (!sessionIdToRetire && requests.length && context.machine) {
+        try { await context.machine.invalidateGroupSession(room); } catch {}
+      }
       for (const request of requests) if (!processed.has(request.id)) request.free?.();
       settings.free();
       room.free();
     }
   }));
 }
-
+export async function claimDecryptedEvent(userId, conversationId, senderUserId, eventId, encryptedEvent) {
+  if (typeof eventId !== "string" || !eventId.trim() || eventId.length > 256) {
+    throw cryptoError("CRYPTO_EVENT_ID_INVALID", "暗号化メッセージのイベントIDが不正です。");
+  }
+  const fields = [
+    encryptedEvent?.algorithm,
+    encryptedEvent?.sender_key,
+    encryptedEvent?.session_id,
+    encryptedEvent?.ciphertext
+  ];
+  if (fields.some(value => typeof value !== "string" || !value)) {
+    throw cryptoError("CRYPTO_ENVELOPE_INVALID", "暗号化メッセージの再生検査に必要な情報がありません。");
+  }
+  const material = JSON.stringify([String(userId).toLowerCase(), conversationId, senderUserId, ...fields]);
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(material));
+  const fingerprint = toBase64Url(new Uint8Array(digest));
+  const db = await openVault();
+  try {
+    await new Promise((resolve, reject) => {
+      const transaction = db.transaction(REPLAY_STORE, "readwrite");
+      const store = transaction.objectStore(REPLAY_STORE);
+      let replay = false;
+      let failure = null;
+      const lookup = store.get(fingerprint);
+      lookup.onsuccess = () => {
+        if (lookup.result) {
+          // A message already stored under the same server event ID is a
+          // legitimate history reload or duplicate delivery. The same
+          // ciphertext attached to a different event ID is a replay.
+          if (lookup.result.eventId === eventId) return;
+          replay = true;
+          transaction.abort();
+          return;
+        }
+        store.add({
+          fingerprint,
+          userId: String(userId).toLowerCase(),
+          conversationId,
+          eventId,
+          createdAt: Date.now()
+        });
+      };
+      lookup.onerror = () => {
+        failure = lookup.error || new Error("CRYPTO_REPLAY_LOOKUP_FAILED");
+        transaction.abort();
+      };
+      transaction.oncomplete = resolve;
+      transaction.onabort = () => reject(
+        replay
+          ? cryptoError("CRYPTO_MESSAGE_REPLAY", "同じ暗号化メッセージの再生を検出しました。")
+          : failure || transaction.error || new Error("CRYPTO_REPLAY_STORE_FAILED")
+      );
+      transaction.onerror = () => {
+        failure ||= transaction.error || new Error("CRYPTO_REPLAY_STORE_FAILED");
+      };
+    });
+  } finally {
+    db.close();
+  }
+}
 export async function decryptConversationMessage(userId, conversationId, expectedPeerUserId, message) {
   const key = String(userId).toLowerCase();
   const context = machines.get(key);
   if (!context) throw cryptoError("CRYPTO_DEVICE_NOT_INITIALIZED", "この端末の暗号鍵が初期化されていません。");
   return withMachineLock(key, async () => {
-  let encryptedEvent;
-  try { encryptedEvent = JSON.parse(message.ciphertext); }
-  catch { throw cryptoError("CRYPTO_ENVELOPE_INVALID", "保存された暗号化メッセージの形式が不正です。"); }
-  const senderUserId = message.sender_user_id === context.internalUserId
-    ? context.matrixUserId
-    : matrixUserId(expectedPeerUserId);
-  const room = roomId(conversationId);
-  const event = {
-    type: "m.room.encrypted",
-    event_id: "$" + message.id.replace(/-/g, ""),
-    sender: senderUserId,
-    origin_server_ts: Number(message.created_at),
-    room_id: room.toString(),
-    content: encryptedEvent
-  };
-  const settings = new DecryptionSettings(TrustRequirement.Untrusted);
-  try {
-    const decrypted = await context.machine.decryptRoomEvent(JSON.stringify(event), room, settings);
+    let encryptedEvent;
+    try { encryptedEvent = JSON.parse(message.ciphertext); }
+    catch { throw cryptoError("CRYPTO_ENVELOPE_INVALID", "保存された暗号化メッセージの形式が不正です。"); }
+    const senderUserId = message.sender_user_id === context.internalUserId
+      ? context.matrixUserId
+      : matrixUserId(expectedPeerUserId);
+    const senderDeviceId = message.sender_device_id;
+    if (typeof senderDeviceId !== "string" || !senderDeviceId ||
+        encryptedEvent.device_id !== senderDeviceId ||
+        typeof encryptedEvent.sender_key !== "string") {
+      throw cryptoError("CRYPTO_SENDER_DEVICE_MISMATCH", "暗号化メッセージの送信端末IDまたは公開鍵が一致しません。");
+    }
+
+    const senderDevice = await context.machine.getDevice(
+      new UserId(senderUserId),
+      new DeviceId(senderDeviceId)
+    );
+    if (!senderDevice) throw cryptoError("CRYPTO_SENDER_DEVICE_UNKNOWN", "送信端末が登録されていません。");
+    let senderCurveKey = null;
+    let trusted = false;
     try {
-      if (decrypted.sender.toString() !== senderUserId) {
-        throw cryptoError("CRYPTO_SENDER_MISMATCH", "暗号化イベントの送信者が会話参加者と一致しません。");
-      }
-      const senderDeviceId = decrypted.senderDevice?.toString();
-      if (!senderDeviceId || senderDeviceId !== message.sender_device_id ||
-          encryptedEvent.device_id !== message.sender_device_id) {
-        throw cryptoError("CRYPTO_SENDER_DEVICE_MISMATCH", "暗号化メッセージの送信端末IDが一致しません。");
-      }
-      if (typeof encryptedEvent.sender_key !== "string" ||
-          decrypted.senderCurve25519Key !== encryptedEvent.sender_key) {
+      senderCurveKey = senderDevice.curve25519Key;
+      if (!senderCurveKey || senderCurveKey.toBase64() !== encryptedEvent.sender_key) {
         throw cryptoError("CRYPTO_SENDER_KEY_MISMATCH", "暗号化メッセージの送信公開鍵が一致しません。");
       }
-      const senderDevice = await context.machine.getDevice(
-        new UserId(senderUserId),
-        new DeviceId(senderDeviceId)
-      );
-      if (!senderDevice) throw cryptoError("CRYPTO_SENDER_DEVICE_UNKNOWN", "送信端末が登録されていません。");
-      let trusted = false;
-      try { trusted = senderDevice.isLocallyTrusted() || senderDevice.isCrossSigningTrusted(); }
-      finally { senderDevice.free(); }
-      if (!trusted) {
-        throw cryptoError("CRYPTO_SENDER_DEVICE_UNVERIFIED", "送信端末の本人確認ができていません。端末指紋を確認するまで本文を表示しません。");
-      }
-      const payload = JSON.parse(decrypted.event);
-      if (payload.type !== "m.room.message" || typeof payload.content?.body !== "string") {
-        throw cryptoError("CRYPTO_MESSAGE_FORMAT_INVALID", "復号したメッセージ形式が不正です。");
-      }
-      return payload.content.body;
+      trusted = senderDevice.isLocallyTrusted() || senderDevice.isCrossSigningTrusted();
     } finally {
-      decrypted.free();
+      senderCurveKey?.free?.();
+      senderDevice.free();
     }
-  } finally {
-    settings.free();
-    room.free();
-  }
+    if (!trusted) {
+      throw cryptoError("CRYPTO_SENDER_DEVICE_UNVERIFIED", "送信端末の本人確認ができていません。端末指紋を確認するまで本文を表示しません。");
+    }
+
+    const cached = await loadLocalHistoryMessage(
+      context, conversationId, senderUserId, senderDeviceId, encryptedEvent
+    );
+    if (cached) {
+      await claimDecryptedEvent(context.userId, conversationId, senderUserId, message.id, encryptedEvent);
+      if (cached.record.pruningPending) {
+        await retireMegolmSession(
+          context, conversationId, cached.record.sessionId, cached.record.pruneDirection
+        );
+        await markLocalHistoryPruneComplete(cached.record);
+      }
+      return cached.body;
+    }
+
+    const room = roomId(conversationId);
+    const event = {
+      type: "m.room.encrypted",
+      event_id: "$" + message.id.replace(/-/g, ""),
+      sender: senderUserId,
+      origin_server_ts: Number(message.created_at),
+      room_id: room.toString(),
+      content: encryptedEvent
+    };
+    const settings = new DecryptionSettings(TrustRequirement.Untrusted);
+    try {
+      const decrypted = await context.machine.decryptRoomEvent(JSON.stringify(event), room, settings);
+      try {
+        if (decrypted.sender.toString() !== senderUserId) {
+          throw cryptoError("CRYPTO_SENDER_MISMATCH", "暗号化イベントの送信者が会話参加者と一致しません。");
+        }
+        if (decrypted.senderDevice?.toString() !== senderDeviceId ||
+            decrypted.senderCurve25519Key !== encryptedEvent.sender_key) {
+          throw cryptoError("CRYPTO_SENDER_DEVICE_MISMATCH", "復号結果の送信端末情報が一致しません。");
+        }
+        const payload = JSON.parse(decrypted.event);
+        if (payload.type !== "m.room.message" || typeof payload.content?.body !== "string") {
+          throw cryptoError("CRYPTO_MESSAGE_FORMAT_INVALID", "復号したメッセージ形式が不正です。");
+        }
+        await claimDecryptedEvent(context.userId, conversationId, senderUserId, message.id, encryptedEvent);
+
+        const messageIndex = readMegolmMessageIndex(encryptedEvent.ciphertext);
+        const pruneDirection = messageIndex === 0 ? "inbound" : null;
+        const historyRecord = await saveLocalHistoryMessage(
+          context, conversationId, senderUserId, senderDeviceId,
+          encryptedEvent, payload.content.body, pruneDirection,
+          message.expires_at || message.expiresAt
+        );
+        if (pruneDirection) {
+          await retireMegolmSession(context, conversationId, encryptedEvent.session_id, "inbound");
+          await markLocalHistoryPruneComplete(historyRecord);
+        }
+        return payload.content.body;
+      } finally {
+        decrypted.free();
+      }
+    } finally {
+      settings.free();
+      room.free();
+    }
   });
 }
-
 export async function listCryptoDevices(userId) {
   const context = machines.get(String(userId).toLowerCase());
   if (!context) throw cryptoError("CRYPTO_DEVICE_NOT_INITIALIZED", "この端末の暗号鍵が初期化されていません。");
