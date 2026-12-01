@@ -79,3 +79,13 @@ test("desktop renderer crypto source is copied from one canonical source file", 
   assert.equal(crypto, cryptoSource,
     "dist/src/renderer/web-client/crypto-v2.js must be an exact build copy of src/web-client/crypto-v2.js");
 });
+
+test("Desktop performs fresh-login recovery for a pending device after key upload", () => {
+  assert.match(crypto, /async function recoverDeviceApproval\(context\)/);
+  assert.match(crypto, /\/api\/crypto\/devices\/recovery-approve/);
+  const init = crypto.indexOf("export async function initializeCryptoV2");
+  const flush = crypto.indexOf("await flushOutgoing(context)", init);
+  const register = crypto.indexOf("await registerDeviceAuthToken(context)", flush);
+  const recover = crypto.indexOf("await recoverDeviceApproval(context)", register);
+  assert.ok(init >= 0 && flush > init && register > flush && recover > register);
+});
