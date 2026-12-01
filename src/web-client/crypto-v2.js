@@ -243,7 +243,7 @@ async function trustVerifiedDevices(context, devices) {
   }
 }
 
-async function processOutgoingRequest(context, request, roomSession = null) {
+async function processOutgoingRequest(context, request, roomSession = null, purpose = null) {
   if (!request) return;
   try {
     const body = parseRequestBody(request);
@@ -299,7 +299,8 @@ async function processOutgoingRequest(context, request, roomSession = null) {
     if (request.type === RequestType.ToDevice) {
       let metadata = roomSession;
       if (!metadata && request.event_type === "m.room.encrypted") metadata = await getVaultRecord(ROOM_SESSION_STORE, request.id);
-      if (request.event_type === "m.room.encrypted" && !metadata) {
+      const toDevicePurpose = metadata ? "room-key" : (request.event_type === "m.room.encrypted" ? purpose : undefined);
+      if (request.event_type === "m.room.encrypted" && !metadata && toDevicePurpose !== "olm-session") {
         throw cryptoError("CRYPTO_ROOM_SESSION_METADATA_MISSING", "鍵配送要求に失効世代情報がありません。安全のため送信を停止しました。");
       }
       await api("/api/crypto/to-device", {
@@ -309,6 +310,7 @@ async function processOutgoingRequest(context, request, roomSession = null) {
           event_type: request.event_type,
           transaction_id: request.txn_id || request.id,
           messages: body.messages || {},
+          ...(toDevicePurpose ? { to_device_purpose: toDevicePurpose } : {}),
           ...(metadata ? { room_session: { conversation_id: metadata.conversation_id, session_id: metadata.session_id } } : {})
         }
       });
@@ -558,7 +560,7 @@ export async function syncCryptoV2(userId) {
     // The SDK requires missing Olm sessions to be checked after sync as well as
     // before sharing a room key. Keep this operation serialized per device.
     const missing = await context.machine.getMissingSessions([]);
-    if (missing) await processOutgoingRequest(context, missing);
+    if (missing) await processOutgoingRequest(context, missing, null, "olm-session");
     await flushOutgoing(context);
     return { received: events.length };
   }));
@@ -572,7 +574,7 @@ async function registerAndTrustParticipants(context, peerUserId) {
   await withSyncLock(context.userId, async () => {
     const users = participantIds.map(id => new UserId(id));
     const missing = await context.machine.getMissingSessions(users);
-    if (missing) await processOutgoingRequest(context, missing);
+    if (missing) await processOutgoingRequest(context, missing, null, "olm-session");
     await flushOutgoing(context);
   });
 }
