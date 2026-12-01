@@ -39,6 +39,7 @@ test("desktop device requests are bound to a device-held Ed25519 token", () => {
   assert.match(crypto, /X-SecureChat-Device-Token/);
   assert.match(crypto, /registerDeviceAuthToken\(context\)/);
   assert.match(crypto, /device_auth_signature: context\.deviceAuthSignature/);
+  assert.match(app, /device\.deviceAuthRegistered/);
 });
 
 test("desktop registers a Megolm session before releasing room-key requests or sending ciphertext", () => {
