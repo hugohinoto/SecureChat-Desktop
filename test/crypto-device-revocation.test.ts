@@ -60,6 +60,8 @@ test("desktop registers a Megolm session before releasing room-key requests or s
   assert.match(sendFlow, /REVOCATION_EPOCH_STORE/);
   assert.match(sendFlow, /discarded: true, reason: "stale-revocation-epoch"/);
   assert.match(sendFlow, /markAllTrackedUsersAsDirty/);
+  assert.match(sendFlow, /requestIds = requests\.map\(request => request\.id\)/);
+  assert.match(sendFlow, /const requestId = requestIds\[index\]/);
 });
 
 test("desktop persists pending room-key metadata and recovers interrupted shares after restart", () => {
