@@ -564,6 +564,7 @@ async function refreshCryptoDeviceList() {
       meta.textContent=device.revokedAt
         ? "失効済み · "+formatCryptoDeviceTime(device.revokedAt)
         : pending ? "承認待ち · 承認されるまで鍵交換・送受信はできません。"
+        : !device.deviceAuthRegistered ? "端末認証の初期設定が必要です。最新のSecureChatで起動してください。"
         : "最終確認: "+formatCryptoDeviceTime(device.lastSeenAt);
       const created=document.createElement("small");
       created.textContent="登録: "+formatCryptoDeviceTime(device.createdAt);
