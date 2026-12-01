@@ -1183,10 +1183,6 @@ export async function encryptConversationMessage(userId, conversationId, peerUse
         { deviceId: context.deviceId, method: "POST", body: { encrypted_event: encryptedEvent } }
       );
       await deleteVaultRecord(PENDING_ROOM_SHARE_STORE, context.userId);
-      if (result?.expiresAt) {
-        historyRecord = { ...historyRecord, expiresAt: normalizedHistoryExpiry(result.expiresAt) };
-        await putVaultRecord(LOCAL_HISTORY_STORE, historyRecord);
-      }
       try {
         await retireMegolmSession(context, conversationId, sessionIdToRetire, "outbound");
         sessionRetired = true;
