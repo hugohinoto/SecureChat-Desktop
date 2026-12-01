@@ -32,6 +32,29 @@ test("desktop consumes state-based epochs before acknowledging legacy inbox even
   assert.ok(syncStart >= 0 && epochSync > syncStart && invalidate > epochSync && ack > invalidate);
 });
 
+test("desktop registers a Megolm session before releasing room-key requests or sending ciphertext", () => {
+  const start = crypto.indexOf("export async function encryptConversationMessage");
+  const end = crypto.indexOf("export async function decryptConversationMessage", start);
+  const sendFlow = crypto.slice(start, end);
+  const share = sendFlow.indexOf("context.machine.shareRoomKey");
+  const encrypt = sendFlow.indexOf("context.machine.encryptRoomEvent");
+  const persist = sendFlow.indexOf("putVaultRecord(ROOM_SESSION_STORE");
+  const register = sendFlow.indexOf('"/sessions"');
+  const distribute = sendFlow.indexOf("processOutgoingRequest(context, request, roomSession)");
+  const message = sendFlow.indexOf('"/messages"');
+  assert.ok(start >= 0 && share >= 0 && encrypt > share && persist > encrypt &&
+    register > persist && distribute > register && message > distribute);
+});
+
+test("desktop persists pending room-key metadata and recovers interrupted shares after restart", () => {
+  assert.match(crypto, /PENDING_ROOM_SHARE_STORE/);
+  assert.match(crypto, /async function recoverPendingRoomKeyShares\(context\)/);
+  assert.match(crypto, /missing-room-session-metadata/);
+  assert.match(crypto, /stale-revocation-epoch/);
+  assert.match(crypto, /await recoverPendingRoomKeyShares\(context\)/);
+  assert.match(crypto, /to_device_purpose: toDevicePurpose/);
+});
+
 test("desktop renderer crypto source is copied from one canonical source file", () => {
   assert.ok(copyScript.includes('path.join(root, "src", "web-client")'));
   assert.ok(copyScript.includes('path.join(target, "web-client")'));
