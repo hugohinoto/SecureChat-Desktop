@@ -534,7 +534,7 @@ function formatCryptoDeviceTime(value) {
   }
 }
 async function refreshCryptoDeviceList() {
-  if(!cryptoV2Ready||!currentUser)return;
+  if(!cryptoV2Ready||!cryptoV2Module||!currentUser||!el.cryptoV2DeviceList)return;
   el.cryptoV2DeviceList.textContent="端末一覧を確認しています…";
   try {
     const [result,state]=await Promise.all([
