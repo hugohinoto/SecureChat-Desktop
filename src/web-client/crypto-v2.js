@@ -671,6 +671,9 @@ export async function encryptConversationMessage(userId, conversationId, peerUse
         [new UserId(context.matrixUserId), new UserId(matrixUserId(peerUserId))],
         settings
       );
+      if (!requests.length) {
+        throw cryptoError("CRYPTO_ROOM_KEY_SHARE_EMPTY", "新しい暗号セッションの鍵配送要求がありません。安全のため送信を停止しました。");
+      }
       const encryptedJson = await context.machine.encryptRoomEvent(
         room,
         "m.room.message",
