@@ -1,0 +1,70 @@
+name: Build and test desktop forward-secrecy key-pruner
+
+on:
+  push:
+    branches: [test/device-revocation-sync-flow]
+    paths:
+      - "crypto-v2-key-pruner/**"
+      - ".github/workflows/fs-key-pruner-build.yml"
+  pull_request:
+    branches: [chore/repair-desktop-layout-test-regex]
+    paths:
+      - "crypto-v2-key-pruner/**"
+      - ".github/workflows/fs-key-pruner-build.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: desktop-fs-key-pruner-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.ref || github.ref_name }}
+          repository: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name || github.repository }}
+      - name: Install Rust and WebAssembly target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Resolve and verify pinned Matrix SDK dependencies
+        working-directory: crypto-v2-key-pruner
+        run: |
+          cargo generate-lockfile
+          cargo check --target wasm32-unknown-unknown --locked
+      - name: Install wasm-pack
+        run: cargo install wasm-pack --locked
+      - name: Build Desktop WebAssembly helper
+        run: wasm-pack build crypto-v2-key-pruner --target web --release --out-dir ../src/web-client/pkg --out-name securechat_fs_key_pruner
+      - name: Commit generated WASM files to the implementation branch
+        if: github.event_name == 'push'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add src/web-client/pkg/securechat_fs_key_pruner.js src/web-client/pkg/securechat_fs_key_pruner.d.ts src/web-client/pkg/securechat_fs_key_pruner_bg.wasm crypto-v2-key-pruner/Cargo.lock
+          if git diff --cached --quiet; then
+            echo "Generated WASM artifacts are already current."
+          else
+            git commit -m "build(crypto): commit Desktop key-pruner WASM"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
+      - name: Install Desktop dependencies
+        run: npm ci --ignore-scripts
+      - name: Run Desktop build and tests
+        run: npm test
+      - name: Upload generated WASM artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: securechat-desktop-fs-key-pruner-wasm
+          path: |
+            src/web-client/pkg/securechat_fs_key_pruner.js
+            src/web-client/pkg/securechat_fs_key_pruner.d.ts
+            src/web-client/pkg/securechat_fs_key_pruner_bg.wasm
+            crypto-v2-key-pruner/Cargo.lock
+          if-no-files-found: error
+          retention-days: 30
