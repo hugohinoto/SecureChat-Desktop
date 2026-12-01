@@ -32,6 +32,15 @@ test("desktop consumes state-based epochs before acknowledging legacy inbox even
   assert.ok(syncStart >= 0 && epochSync > syncStart && invalidate > epochSync && ack > invalidate);
 });
 
+test("desktop device requests are bound to a device-held Ed25519 token", () => {
+  assert.match(crypto, /deriveDeviceAuthToken/);
+  assert.match(crypto, /signDeviceAuthToken/);
+  assert.match(crypto, /DeviceKeyId\("ed25519:" \+ deviceId\)/);
+  assert.match(crypto, /X-SecureChat-Device-Token/);
+  assert.match(crypto, /registerDeviceAuthToken\(context\)/);
+  assert.match(crypto, /device_auth_signature: context\.deviceAuthSignature/);
+});
+
 test("desktop registers a Megolm session before releasing room-key requests or sending ciphertext", () => {
   const start = crypto.indexOf("export async function encryptConversationMessage");
   const end = crypto.indexOf("export async function decryptConversationMessage", start);
