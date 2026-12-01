@@ -118,7 +118,7 @@ function cryptoError(code, message) {
 
 function openVault() {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(VAULT_DB, 5);
+    const request = indexedDB.open(VAULT_DB, 6);
     request.onupgradeneeded = () => {
       if (!request.result.objectStoreNames.contains(VAULT_STORE)) {
         request.result.createObjectStore(VAULT_STORE, { keyPath: "userId" });
@@ -140,6 +140,7 @@ function openVault() {
         : request.result.createObjectStore(LOCAL_HISTORY_STORE, { keyPath: "cacheKey" });
       if (!historyStore.indexNames.contains("createdAt")) historyStore.createIndex("createdAt", "createdAt", { unique: false });
       if (!historyStore.indexNames.contains("expiresAt")) historyStore.createIndex("expiresAt", "expiresAt", { unique: false });
+      if (!historyStore.indexNames.contains("pruningPending")) historyStore.createIndex("pruningPending", "pruningPending", { unique: false });
     };
     request.onsuccess = () => {
       request.result.onversionchange = () => request.result.close();
@@ -190,97 +191,12 @@ async function deleteVaultRecord(storeName, key) {
     });
   } finally { db.close(); }
 }
-function readVarint(bytes, state, end) {
-  let value = 0;
-  for (let index = 0; index < 5; index++) {
-    if (state.offset >= end) throw cryptoError("CRYPTO_MEGOLM_CIPHERTEXT_INVALID", "Megolm暗号文の長さ情報が不正です。");
-    const byte = bytes[state.offset++];
-    if (index === 4 && (byte & 0xf0) !== 0) {
-      throw cryptoError("CRYPTO_MEGOLM_CIPHERTEXT_INVALID", "Megolmメッセージ番号が範囲外です。");
-    }
-    value |= (byte & 0x7f) << (index * 7);
-    if ((byte & 0x80) === 0) return value >>> 0;
-  }
-  throw cryptoError("CRYPTO_MEGOLM_CIPHERTEXT_INVALID", "Megolm暗号文の可変長整数が不正です。");
-}
-
-export function readMegolmMessageIndex(ciphertext) {
-  if (typeof ciphertext !== "string" || ciphertext.length < 16 || ciphertext.length > 12000 ||
-      !/^[A-Za-z0-9+/_=-]+$/.test(ciphertext) || ciphertext.length % 4 === 1) {
-    throw cryptoError("CRYPTO_MEGOLM_CIPHERTEXT_INVALID", "Megolm暗号文のBase64形式が不正です。");
-  }
-  const normalized = ciphertext.replace(/-/g, "+").replace(/_/g, "/");
-  let bytes;
-  try {
-    bytes = fromBase64(normalized + "=".repeat((4 - normalized.length % 4) % 4));
-  } catch {
-    throw cryptoError("CRYPTO_MEGOLM_CIPHERTEXT_INVALID", "Megolm暗号文を読み取れません。");
-  }
-  const version = bytes[0];
-  const suffixLength = version === 3 ? 72 : version === 4 ? 96 : 0;
-  if (!suffixLength || bytes.length <= suffixLength + 2) {
-    throw cryptoError("CRYPTO_MEGOLM_CIPHERTEXT_INVALID", "未対応または短すぎるMegolm暗号文です。");
-  }
-  const payloadEnd = bytes.length - suffixLength;
-  const state = { offset: 1 };
-  if (bytes[state.offset++] !== 0x08) {
-    throw cryptoError("CRYPTO_MEGOLM_CIPHERTEXT_INVALID", "Megolmメッセージ番号フィールドがありません。");
-  }
-  const messageIndex = readVarint(bytes, state, payloadEnd);
-  if (bytes[state.offset++] !== 0x12) {
-    throw cryptoError("CRYPTO_MEGOLM_CIPHERTEXT_INVALID", "Megolm暗号本文フィールドがありません。");
-  }
-  const cipherLength = readVarint(bytes, state, payloadEnd);
-  if (cipherLength < 1 || state.offset + cipherLength !== payloadEnd) {
-    throw cryptoError("CRYPTO_MEGOLM_CIPHERTEXT_INVALID", "Megolm暗号文のペイロード長が一致しません。");
-  }
-  return messageIndex;
-}
-
-async function ensureFsKeyPruner() {
-  if (!fsKeyPrunerInitialization) fsKeyPrunerInitialization = initFsKeyPruner();
-  try {
-    await fsKeyPrunerInitialization;
-  } catch {
-    fsKeyPrunerInitialization = null;
-    throw cryptoError(
-      "CRYPTO_FS_KEY_PRUNER_UNAVAILABLE",
-      "前方秘匿性の鍵消去モジュールを読み込めません。安全のため暗号化セッションを継続できません。"
-    );
-  }
-}
-
-async function localHistoryCryptoKey(context) {
-  if (!context.storePassphrase || !context.deviceId) {
-    throw cryptoError("CRYPTO_LOCAL_HISTORY_KEY_UNAVAILABLE", "端末内履歴の暗号鍵を取得できません。");
-  }
-  if (!context.localHistoryCryptoKeyPromise) {
-    context.localHistoryCryptoKeyPromise = (async () => {
-      const materialBytes = fromBase64Url(context.storePassphrase);
-      if (materialBytes.byteLength !== 32) {
-        throw cryptoError("CRYPTO_LOCAL_HISTORY_KEY_INVALID", "端末内履歴の鍵素材の長さが不正です。");
-      }
-      const material = await crypto.subtle.importKey("raw", materialBytes, "HKDF", false, ["deriveKey"]);
-      return crypto.subtle.deriveKey(
-        {
-          name: "HKDF",
-          hash: "SHA-256",
-          salt: new TextEncoder().encode("SecureChat local history cache v1"),
-          info: new TextEncoder().encode(context.userId + "\n" + context.deviceId)
-        },
-        material,
-        { name: "AES-GCM", length: 256 },
-        false,
-        ["encrypt", "decrypt"]
-      );
-    })();
-  }
-  try {
-    return await context.localHistoryCryptoKeyPromise;
-  } catch (error) {
-    context.localHistoryCryptoKeyPromise = null;
-    throw error;
-  }
+function expectedHistoryPruneDirection(context, senderUserId, senderDeviceId, encryptedEvent) {
+  const messageIndex = readMegolmMessageIndex(encryptedEvent?.ciphertext);
+  if (messageIndex !== 0) return null;
+  return senderUserId === context.matrixUserId && senderDeviceId === context.deviceId
+    ? "outbound"
+    : "inbound";
 }
 
 async function localHistoryIdentity(context, conversationId, senderUserId, senderDeviceId, encryptedEvent) {
@@ -291,6 +207,9 @@ async function localHistoryIdentity(context, conversationId, senderUserId, sende
       typeof encryptedEvent.device_id !== "string") {
     throw cryptoError("CRYPTO_LOCAL_HISTORY_ENVELOPE_INVALID", "端末内履歴へ保存する暗号化メッセージが不正です。");
   }
+  if (!context.matrixUserId || !context.deviceId) {
+    throw cryptoError("CRYPTO_LOCAL_HISTORY_CONTEXT_INVALID", "端末内履歴の所有者を確認できません。");
+  }
   const envelope = JSON.stringify({
     algorithm: encryptedEvent.algorithm,
     session_id: encryptedEvent.session_id,
@@ -300,6 +219,7 @@ async function localHistoryIdentity(context, conversationId, senderUserId, sende
   });
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(envelope));
   const envelopeDigest = toBase64Url(new Uint8Array(digest));
+  const pruneDirection = expectedHistoryPruneDirection(context, senderUserId, senderDeviceId, encryptedEvent);
   const aad = JSON.stringify({
     version: 1,
     userId: context.userId,
@@ -307,10 +227,11 @@ async function localHistoryIdentity(context, conversationId, senderUserId, sende
     conversationId,
     senderUserId,
     senderDeviceId,
+    pruneDirection,
     envelopeDigest
   });
   const keyDigest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(aad));
-  return { cacheKey: toBase64Url(new Uint8Array(keyDigest)), aad, envelopeDigest };
+  return { cacheKey: toBase64Url(new Uint8Array(keyDigest)), aad, envelopeDigest, pruneDirection };
 }
 
 async function purgeExpiredLocalHistory() {
@@ -383,26 +304,31 @@ function normalizedHistoryExpiry(value) {
 
 async function saveLocalHistoryMessage(context, conversationId, senderUserId, senderDeviceId, encryptedEvent, body, pruneDirection, expiresAt) {
   const identity = await localHistoryIdentity(context, conversationId, senderUserId, senderDeviceId, encryptedEvent);
+  if (pruneDirection !== identity.pruneDirection) {
+    throw cryptoError("CRYPTO_LOCAL_HISTORY_PRUNE_DIRECTION_MISMATCH", "端末内履歴の鍵消去方向が暗号メッセージと一致しません。");
+  }
+  const recordExpiry = normalizedHistoryExpiry(expiresAt);
+  const authenticatedAad = JSON.stringify({ ...JSON.parse(identity.aad), expiresAt: recordExpiry });
   const nonce = crypto.getRandomValues(new Uint8Array(12));
   const encrypted = await crypto.subtle.encrypt(
-    { name: "AES-GCM", iv: nonce, additionalData: new TextEncoder().encode(identity.aad), tagLength: 128 },
+    { name: "AES-GCM", iv: nonce, additionalData: new TextEncoder().encode(authenticatedAad), tagLength: 128 },
     await localHistoryCryptoKey(context),
     new TextEncoder().encode(body)
   );
   const record = {
     ...identity,
+    aad: authenticatedAad,
     userId: context.userId,
     deviceId: context.deviceId,
     conversationId,
     senderUserId,
     senderDeviceId,
     sessionId: encryptedEvent.session_id,
-    pruneDirection,
     pruningPending: Boolean(pruneDirection),
     nonce: toBase64(nonce),
     encryptedBody: toBase64(new Uint8Array(encrypted)),
     createdAt: Date.now(),
-    expiresAt: normalizedHistoryExpiry(expiresAt)
+    expiresAt: recordExpiry
   };
   await putVaultRecord(LOCAL_HISTORY_STORE, record);
   await purgeExpiredLocalHistory();
@@ -414,18 +340,23 @@ async function loadLocalHistoryMessage(context, conversationId, senderUserId, se
   const identity = await localHistoryIdentity(context, conversationId, senderUserId, senderDeviceId, encryptedEvent);
   const record = await getVaultRecord(LOCAL_HISTORY_STORE, identity.cacheKey);
   if (!record) return null;
-  if (record.aad !== identity.aad || record.userId !== context.userId ||
+  const authenticatedAad = JSON.stringify({ ...JSON.parse(identity.aad), expiresAt: record.expiresAt });
+  if (record.aad !== authenticatedAad || record.userId !== context.userId ||
       record.deviceId !== context.deviceId || record.conversationId !== conversationId ||
       record.senderUserId !== senderUserId || record.senderDeviceId !== senderDeviceId ||
+      record.sessionId !== encryptedEvent.session_id ||
+      record.pruneDirection !== identity.pruneDirection ||
+      typeof record.expiresAt !== "number" || !Number.isFinite(record.expiresAt) ||
       typeof record.nonce !== "string" || typeof record.encryptedBody !== "string") {
     throw cryptoError("CRYPTO_LOCAL_HISTORY_INTEGRITY_FAILED", "端末内履歴の関連情報が一致しません。");
   }
+  if (record.expiresAt <= Date.now()) return null;
   try {
     const plaintext = await crypto.subtle.decrypt(
       {
         name: "AES-GCM",
         iv: fromBase64(record.nonce),
-        additionalData: new TextEncoder().encode(identity.aad),
+        additionalData: new TextEncoder().encode(authenticatedAad),
         tagLength: 128
       },
       await localHistoryCryptoKey(context),
@@ -446,10 +377,11 @@ async function getLocalHistoryRecords() {
   try {
     return await new Promise((resolve, reject) => {
       const transaction = db.transaction(LOCAL_HISTORY_STORE, "readonly");
-      const request = transaction.objectStore(LOCAL_HISTORY_STORE).getAll();
+      const request = transaction.objectStore(LOCAL_HISTORY_STORE).index("pruningPending").getAll(IDBKeyRange.only(true));
       request.onsuccess = () => resolve(request.result || []);
       request.onerror = () => reject(request.error || new Error("CRYPTO_LOCAL_HISTORY_READ_FAILED"));
       transaction.onabort = () => reject(transaction.error || new Error("CRYPTO_LOCAL_HISTORY_READ_FAILED"));
+      transaction.onerror = () => reject(transaction.error || new Error("CRYPTO_LOCAL_HISTORY_READ_FAILED"));
     });
   } finally {
     db.close();
@@ -1137,6 +1069,8 @@ export async function encryptConversationMessage(userId, conversationId, peerUse
   if (typeof text !== "string") throw cryptoError("CRYPTO_MESSAGE_FORMAT_INVALID", "送信するメッセージ本文が不正です。");
   await syncCryptoV2(userId);
   return withMachineLock(key, () => withRoomLock(conversationId, async () => {
+    await recoverPendingLocalHistoryPrunes(context);
+    await purgeExpiredLocalHistory();
     await prepareRoom(context, conversationId, peerUserId);
     const room = roomId(conversationId);
     const settings = new EncryptionSettings();
@@ -1345,6 +1279,8 @@ export async function decryptConversationMessage(userId, conversationId, expecte
   const context = machines.get(key);
   if (!context) throw cryptoError("CRYPTO_DEVICE_NOT_INITIALIZED", "この端末の暗号鍵が初期化されていません。");
   return withMachineLock(key, async () => {
+    await recoverPendingLocalHistoryPrunes(context);
+    await purgeExpiredLocalHistory();
     let encryptedEvent;
     try { encryptedEvent = JSON.parse(message.ciphertext); }
     catch { throw cryptoError("CRYPTO_ENVELOPE_INVALID", "保存された暗号化メッセージの形式が不正です。"); }
@@ -1440,6 +1376,13 @@ export async function decryptConversationMessage(userId, conversationId, expecte
     }
   });
 }
+// Internal integration-test hooks. The application uses the public send/decrypt API.
+export const __cryptoV2TestHooks = Object.freeze({
+  saveLocalHistoryMessage,
+  loadLocalHistoryMessage,
+  retireMegolmSession
+});
+
 export async function listCryptoDevices(userId) {
   const context = machines.get(String(userId).toLowerCase());
   if (!context) throw cryptoError("CRYPTO_DEVICE_NOT_INITIALIZED", "この端末の暗号鍵が初期化されていません。");
