@@ -771,6 +771,7 @@ export async function encryptConversationMessage(userId, conversationId, peerUse
     const settings = new EncryptionSettings();
     const sharingStrategy = CollectStrategy.onlyTrustedDevices();
     let requests = [];
+    let requestIds = [];
     const processed = new Set();
     try {
       settings.algorithm = EncryptionAlgorithm.MegolmV1AesSha2;
@@ -787,6 +788,7 @@ export async function encryptConversationMessage(userId, conversationId, peerUse
         [new UserId(context.matrixUserId), new UserId(matrixUserId(peerUserId))],
         settings
       );
+      requestIds = requests.map(request => request.id);
       if (!requests.length) {
         throw cryptoError("CRYPTO_ROOM_KEY_SHARE_EMPTY", "新しい暗号セッションの鍵配送要求がありません。安全のため送信を停止しました。");
       }
@@ -838,15 +840,43 @@ export async function encryptConversationMessage(userId, conversationId, peerUse
         }
         throw error;
       }
-      for (const request of requests) {
-        processed.add(request.id);
-        await processOutgoingRequest(context, request, roomSession);
+      try {
+        for (const request of requests) {
+          processed.add(request.id);
+          await processOutgoingRequest(context, request, roomSession);
+        }
+        await flushOutgoing(context);
+      } catch (error) {
+        if (error.code === "CRYPTO_MEGOLM_SESSION_STALE") {
+          for (let index = 0; index < requests.length; index++) {
+            const request = requests[index];
+            const requestId = requestIds[index];
+            if (processed.has(requestId)) continue;
+            await context.machine.markRequestAsSent(
+              requestId, request.type, JSON.stringify({ discarded: true, reason: "stale-revocation-epoch" })
+            );
+            await deleteVaultRecord(ROOM_SESSION_STORE, requestId);
+          }
+          await context.machine.invalidateGroupSession(room);
+          await context.machine.markAllTrackedUsersAsDirty();
+          await deleteVaultRecord(PENDING_ROOM_SHARE_STORE, context.userId);
+        }
+        throw error;
       }
-      await flushOutgoing(context);
-      const result = await api(
-        "/api/crypto/conversations/" + encodeURIComponent(conversationId) + "/messages",
-        { deviceId: context.deviceId, method: "POST", body: { encrypted_event: encryptedEvent } }
-      );
+      let result;
+      try {
+        result = await api(
+          "/api/crypto/conversations/" + encodeURIComponent(conversationId) + "/messages",
+          { deviceId: context.deviceId, method: "POST", body: { encrypted_event: encryptedEvent } }
+        );
+      } catch (error) {
+        if (error.code === "CRYPTO_MEGOLM_SESSION_STALE_OR_REUSED") {
+          await context.machine.invalidateGroupSession(room);
+          await context.machine.markAllTrackedUsersAsDirty();
+          await deleteVaultRecord(PENDING_ROOM_SHARE_STORE, context.userId);
+        }
+        throw error;
+      }
       await deleteVaultRecord(PENDING_ROOM_SHARE_STORE, context.userId);
       return result;
     } finally {
